@@ -131,8 +131,7 @@ SLASH on V80) for feedback:
 ```bash
 tapa --work-dir work.out floorplan \
   --connectivity connectivity.ini \
-  --run-impl \
-  --vivado-threads 2
+  --run-impl
 ```
 
 Review:
@@ -168,12 +167,12 @@ tapa --work-dir work.out floorplan \
   --dse-max 0.90 \
   --dse-step 0.05 \
   --dse-jobs 2 \
-  --vivado-threads 2
+  --vivado-threads 4
 ```
 
 The sweep starts at `--dse-max` and moves toward `--dse-min`.
 `--dse-jobs` limits concurrent package/link jobs; `--vivado-threads` controls
-Vivado synthesis parallelism within each job. Increasing either can
+Vivado synthesis and implementation parallelism within each job (default `8`). Increasing either can
 substantially increase memory use. Review `dse/candidates.json` for the full
 sweep and `floorplan-metrics.json` for the winner.
 

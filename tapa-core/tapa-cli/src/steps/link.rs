@@ -11,6 +11,7 @@ use tapa_xilinx::tools::aie::link::AieLinkJob;
 use tapa_xilinx::tools::slash::{SlashLinkJob, SlashLinkMode};
 use tapa_xilinx::{
     run_vitis_link, target_frequency_mhz, LinkOutput, ToolRunner, VitisLinkJob, VitisLinkMode,
+    DEFAULT_VIVADO_THREADS,
 };
 
 #[derive(Debug, Parser)]
@@ -30,7 +31,12 @@ pub struct LinkArgs {
     /// Requested clock in MHz; defaults to the packaged flow's synthesized clock.
     #[arg(long)]
     pub clock_mhz: Option<u32>,
-    #[arg(short, long, default_value_t = 8, value_parser = clap::value_parser!(u32).range(1..))]
+    #[arg(
+        short,
+        long,
+        default_value_t = DEFAULT_VIVADO_THREADS,
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
     pub jobs: u32,
     /// TAPA floorplan constraints to apply during implementation.
     #[arg(long)]

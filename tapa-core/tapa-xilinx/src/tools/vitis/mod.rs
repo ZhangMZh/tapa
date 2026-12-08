@@ -20,6 +20,10 @@ const LINK_CONFIG_NAME: &str = "connectivity.ini";
 const FINAL_TIMING_HOOK_NAME: &str = "final_timing.tcl";
 const IMPLEMENTATION_STRATEGY: &str = "Explore";
 const PLACEMENT_STRATEGY: &str = "EarlyBlockPlacement";
+/// Default per-link Vivado parallelism shared across CLI entry points.
+pub const DEFAULT_VIVADO_THREADS: u32 = 8;
+/// Vivado rejects `set_param general.maxThreads` above 32 (`[Common 17-154]`).
+const VIVADO_MAX_THREADS_LIMIT: u32 = 32;
 
 /// Vivado `run.impl_1` step properties passed to `v++ --link` as
 /// `--vivado.prop=run.impl_1.STEPS.<key>=<value>` pairs, in argv order.
@@ -104,9 +108,9 @@ pub struct VitisLinkJob {
     pub floorplan_xdc: Option<Utf8PathBuf>,
     #[builder(default)]
     pub connectivity_config: Option<Utf8PathBuf>,
-    /// Parallel Vivado synthesis job count for this link, forwarded to
-    /// `--vivado.synth.jobs`. Acts as the per-link thread budget.
-    #[builder(default = 2)]
+    /// Per-link Vivado parallelism forwarded to `--vivado.synth.jobs`,
+    /// `--vivado.impl.jobs`, and `general.maxThreads` (clamped to 32).
+    #[builder(default = DEFAULT_VIVADO_THREADS)]
     pub vivado_threads: u32,
     #[builder(default)]
     pub mode: VitisLinkMode,
@@ -384,11 +388,15 @@ fn build_link_invocation(resolved: &ResolvedJob<'_>) -> ToolInvocation {
             .arg("--kernel_frequency")
             .arg(job.target_mhz.to_string());
     }
+    let max_threads = job.vivado_threads.min(VIVADO_MAX_THREADS_LIMIT);
     inv = inv
         .arg("--connectivity.nk")
         .arg(format!("{}:1:{}", job.kernel_name, job.kernel_name))
         .arg("--vivado.synth.jobs")
-        .arg(job.vivado_threads.to_string());
+        .arg(job.vivado_threads.to_string())
+        .arg("--vivado.impl.jobs")
+        .arg(job.vivado_threads.to_string())
+        .arg(format!("--vivado.param=general.maxThreads={max_threads}"));
     for (key, value) in VIVADO_IMPL_STEP_PROPS {
         inv = inv.arg(format!("--vivado.prop=run.impl_1.STEPS.{key}={value}"));
     }
@@ -750,7 +758,10 @@ ap_clk             -0.100       -1.000
                 "--connectivity.nk",
                 "Top:1:Top",
                 "--vivado.synth.jobs",
-                "2",
+                "8",
+                "--vivado.impl.jobs",
+                "8",
+                "--vivado.param=general.maxThreads=8",
                 "--vivado.prop=run.impl_1.STEPS.PHYS_OPT_DESIGN.IS_ENABLED=1",
                 "--vivado.prop=run.impl_1.STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED=1",
                 "--vivado.prop=run.impl_1.STEPS.OPT_DESIGN.ARGS.DIRECTIVE=Explore",
@@ -1049,30 +1060,68 @@ packaged"
     }
 
     #[test]
-    fn vivado_threads_defaults_to_two_and_is_forwarded_to_synth_jobs() {
+    fn vivado_threads_defaults_to_eight_and_is_forwarded_to_synth_impl_and_max_threads() {
         let fixture = Fixture::new();
         let runner = MockToolRunner::new();
         fixture.attach_success(&runner);
         run_vitis_link(&runner, &fixture.job).expect("link succeeds");
         let args = &runner.calls()[0].local_args();
-        let pos = args
+        let synth_pos = args
             .iter()
             .position(|arg| *arg == "--vivado.synth.jobs")
             .expect("--vivado.synth.jobs is emitted");
-        assert_eq!(args[pos + 1], "2");
+        assert_eq!(args[synth_pos + 1], "8");
+        let impl_pos = args
+            .iter()
+            .position(|arg| *arg == "--vivado.impl.jobs")
+            .expect("--vivado.impl.jobs is emitted");
+        assert_eq!(args[impl_pos + 1], "8");
+        assert!(args
+            .iter()
+            .any(|arg| arg == "--vivado.param=general.maxThreads=8"));
 
-        // A caller-provided value is forwarded verbatim.
+        // A caller-provided value is forwarded to all three settings.
         let mut fixture = Fixture::new();
         fixture.job.vivado_threads = 4;
         let runner = MockToolRunner::new();
         fixture.attach_success(&runner);
         run_vitis_link(&runner, &fixture.job).expect("link succeeds");
         let args = &runner.calls()[0].local_args();
-        let pos = args
+        let synth_pos = args
             .iter()
             .position(|arg| *arg == "--vivado.synth.jobs")
             .expect("--vivado.synth.jobs is emitted");
-        assert_eq!(args[pos + 1], "4");
+        assert_eq!(args[synth_pos + 1], "4");
+        let impl_pos = args
+            .iter()
+            .position(|arg| *arg == "--vivado.impl.jobs")
+            .expect("--vivado.impl.jobs is emitted");
+        assert_eq!(args[impl_pos + 1], "4");
+        assert!(args
+            .iter()
+            .any(|arg| arg == "--vivado.param=general.maxThreads=4"));
+
+        // Counts above 32 scale OOC synthesis/impl jobs while clamping
+        // `general.maxThreads` to Vivado's hard upper bound of 32.
+        let mut fixture = Fixture::new();
+        fixture.job.vivado_threads = 64;
+        let runner = MockToolRunner::new();
+        fixture.attach_success(&runner);
+        run_vitis_link(&runner, &fixture.job).expect("link succeeds");
+        let args = &runner.calls()[0].local_args();
+        let synth_pos = args
+            .iter()
+            .position(|arg| *arg == "--vivado.synth.jobs")
+            .expect("--vivado.synth.jobs is emitted");
+        assert_eq!(args[synth_pos + 1], "64");
+        let impl_pos = args
+            .iter()
+            .position(|arg| *arg == "--vivado.impl.jobs")
+            .expect("--vivado.impl.jobs is emitted");
+        assert_eq!(args[impl_pos + 1], "64");
+        assert!(args
+            .iter()
+            .any(|arg| arg == "--vivado.param=general.maxThreads=32"));
     }
 
     #[test]

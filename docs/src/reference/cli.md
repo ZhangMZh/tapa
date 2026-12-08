@@ -283,7 +283,7 @@ These run the floorplanned design through the device's implementation backend to
 | `--dse` | Design-space exploration: sweep exact logic-utilization caps across `--dse-min`…`--dse-max` and keep the highest-frequency implementation. |
 | `--dse-min FRAC` / `--dse-max FRAC` / `--dse-step FRAC` | DSE cap range and step (defaults `0.55` / `0.9` / `0.03`; require `--dse`). The sweep starts at `--dse-max` and steps down. |
 | `--dse-jobs N` | Max candidate package/link jobs to run concurrently (default `1`; requires `--dse`). |
-| `--vivado-threads N` | Per-link Vivado synthesis jobs (`--vivado.synth.jobs` for Vitis, `--jobs` for slashkit; default `2`). Lower it on memory-constrained hosts. |
+| `--vivado-threads N` | Per-link Vivado parallelism (`--vivado.synth.jobs`, `--vivado.impl.jobs`, and `general.maxThreads` capped at `32` for Vitis; `--jobs` for slashkit; default `8`). Lower it on memory-constrained hosts, especially with `--dse-jobs` > 1. |
 | `--slashkit PROGRAM` | SLASH linker on the tool host (default `slashkit`; `xilinx-slash` only, an error for another target). |
 | `--vivado PROGRAM` | Vivado on the tool host (default `vivado`; `xilinx-slash` only, an error for another target). |
 | `--vpp PROGRAM` | Vitis linker on the tool host (default `v++`; `xilinx-vitis` only, an error for another target). |
@@ -297,7 +297,7 @@ tapa --work-dir work.out floorplan \
   --pp-scheme double \
   --connectivity connectivity.ini \
   --dse --dse-min 0.55 --dse-max 0.90 --dse-step 0.05 \
-  --vivado-threads 2
+  --vivado-threads 8
 tapa --work-dir work.out pack -o kernel.xo
 ```
 
@@ -364,7 +364,7 @@ for the guided workflows.
 | `--connectivity FILE` | Connectivity configuration. Required for `xilinx-slash` (slashkit's `nk=`/`sp=` file); for `xilinx-vitis`, the standard `sp=` config passed to `v++ --config`. |
 | `--clock-mhz MHZ` | Requested kernel clock. Defaults to the clock period the package's flow was synthesized with. A SLASH `[clock]` section in the config must match this value; TAPA appends one when absent. |
 | `--floorplan-xdc FILE` | Floorplan constraints (`tapa floorplan`'s `floorplan.xdc`) applied during implementation. |
-| `-j N` / `--jobs N` | Vivado parallelism per link (`--vivado.synth.jobs` for Vitis, `--jobs` for slashkit; default `8`). |
+| `-j N` / `--jobs N` | Vivado parallelism per link (`--vivado.synth.jobs`, `--vivado.impl.jobs`, and `general.maxThreads` capped at `32` for Vitis; `--jobs` for slashkit; default `8`). |
 | `--sim` | Produce a simulation image instead of a hardware one: a SLASH simulation vbin, or the hardware emulation (`hw_emu`) xclbin of a top on the AI Engine. A PL kernel's `.xo` has no `--sim` link. |
 | `--vpp PROGRAM` | Vitis linker/packager on the tool host (default `v++`; Vitis links only, an error for a SLASH link). |
 | `--slashkit PROGRAM` | SLASH linker on the tool host (default `slashkit`; SLASH links only, an error for a Vitis link). |

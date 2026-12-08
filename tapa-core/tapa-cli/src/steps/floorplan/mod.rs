@@ -312,10 +312,14 @@ pub struct FloorplanArgs {
     )]
     pub dse_jobs: usize,
 
-    /// Parallel Vivado synthesis jobs (`--vivado.synth.jobs`) for each
-    /// implementation link. The default of 2 trades host memory for faster
-    /// multi-kernel synthesis; lower it on memory-constrained hosts.
-    #[arg(long = "vivado-threads", default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..))]
+    /// Per-link Vivado parallelism (`--vivado.synth.jobs`, `--vivado.impl.jobs`,
+    /// and `general.maxThreads` for Vitis; `--jobs` for slashkit). Lower it on
+    /// memory-constrained hosts, especially when `--dse-jobs` > 1.
+    #[arg(
+        long = "vivado-threads",
+        default_value_t = tapa_xilinx::DEFAULT_VIVADO_THREADS,
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
     pub vivado_threads: u32,
 
     #[command(flatten)]
@@ -601,7 +605,7 @@ mod tests {
             dse_max: 0.90,
             dse_step: 0.03,
             dse_jobs: 1,
-            vivado_threads: 2,
+            vivado_threads: tapa_xilinx::DEFAULT_VIVADO_THREADS,
             programs: crate::steps::link::ToolPrograms::default(),
         }
     }

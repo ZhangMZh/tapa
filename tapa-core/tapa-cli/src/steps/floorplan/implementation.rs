@@ -947,7 +947,7 @@ mod tests {
         ImplementationTarget {
             platform: "xilinx_test_platform".to_string(),
             target_mhz: 300,
-            vivado_threads: 2,
+            vivado_threads: tapa_xilinx::DEFAULT_VIVADO_THREADS,
             slashkit: String::new(),
             vivado: String::new(),
             vpp: "v++".to_string(),
