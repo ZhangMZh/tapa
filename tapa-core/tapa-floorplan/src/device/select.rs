@@ -206,7 +206,7 @@ mod tests {
             let tag = format!("DDR[{index}]");
             let slots: Vec<_> = compute.slots_with_tag(&tag).collect();
             assert_eq!(slots.len(), 1);
-            assert_eq!(slots[0].y, if index < 3 { 2 } else { 1 });
+            assert_eq!(slots[0].y, if matches!(index, 2 | 9) { 2 } else { 1 });
         }
         for (part, shell) in [
             (part, "unknown"),
@@ -341,8 +341,17 @@ mod tests {
         let slr0 = device.slot(0, 0).expect("SLR0 slot");
         assert_eq!(slr0.area, tapa_ir::Area::default());
         assert!(slr0.tags.is_empty());
-        assert_eq!(slr0.wire_cap.north, 18_870);
-        assert_eq!(slr0.pblock_ranges, ["CLOCKREGION_X0Y0:CLOCKREGION_X0Y0"]);
+        assert_eq!(slr0.wire_cap.north, 18_869);
+        assert_eq!(
+            slr0.pblock_ranges,
+            [
+                "CLOCKREGION_X0Y0:CLOCKREGION_X12Y0",
+                "CLOCKREGION_X0Y1:CLOCKREGION_X9Y1",
+                "CLOCKREGION_X0Y2:CLOCKREGION_X9Y2",
+                "CLOCKREGION_X0Y3:CLOCKREGION_X9Y3",
+                "CLOCKREGION_X0Y4:CLOCKREGION_X9Y4",
+            ]
+        );
 
         let slr1 = device.slot(0, 1).expect("SLR1 slot");
         assert_eq!(slr1.area.lut, 129_760);
@@ -357,9 +366,16 @@ mod tests {
         assert!(device.plans_resource(tapa_ir::Resource::Lut));
         assert!(device.plans_resource(tapa_ir::Resource::Ff));
         assert!(device.plans_resource(tapa_ir::Resource::Dsp));
-        assert_eq!(slr1.wire_cap.south, 18_870);
-        assert_eq!(slr1.wire_cap.north, 18_870);
-        assert_eq!(slr1.pblock_ranges, ["CLOCKREGION_X0Y5:CLOCKREGION_X9Y7"]);
+        assert_eq!(slr1.wire_cap.south, 18_869);
+        assert_eq!(slr1.wire_cap.north, 18_868);
+        assert_eq!(
+            slr1.pblock_ranges,
+            [
+                "CLOCKREGION_X0Y5:CLOCKREGION_X9Y5",
+                "CLOCKREGION_X0Y6:CLOCKREGION_X9Y6",
+                "CLOCKREGION_X0Y7:CLOCKREGION_X9Y7",
+            ]
+        );
 
         let slr2 = device.slot(0, 2).expect("SLR2 slot");
         assert_eq!(slr2.area.lut, 707_808);
@@ -368,14 +384,66 @@ mod tests {
         assert_eq!(slr2.area.bram_18k, 1_950);
         // The remaining 496 URAM288 sites are in SLR2 (592 total).
         assert_eq!(slr2.area.uram, 496);
-        assert_eq!(slr2.wire_cap.south, 18_870);
+        assert_eq!(slr2.wire_cap.south, 18_868);
         assert_eq!(
             slr2.pblock_ranges,
             [
-                "CLOCKREGION_X0Y8:CLOCKREGION_X9Y10",
-                "CLOCKREGION_X0Y11:CLOCKREGION_X8Y11"
+                "CLOCKREGION_X0Y8:CLOCKREGION_X9Y8",
+                "CLOCKREGION_X0Y9:CLOCKREGION_X9Y9",
+                "CLOCKREGION_X0Y10:CLOCKREGION_X9Y10",
+                "CLOCKREGION_X0Y11:CLOCKREGION_X8Y11",
             ]
         );
+    }
+
+    #[test]
+    fn v80_models_slash_compute_shell_slr_resources_and_anchors() {
+        let device =
+            select_device_with_shell("v80", Some("compute")).expect("v80 compute resolves");
+        assert_eq!(device.placement, PlacementStyle::SlrAssignment);
+        assert_eq!(device.usage_ceiling, None);
+        assert_eq!(device.platform_name.as_deref(), Some("slash_v80_compute"));
+        assert_eq!(device.user_pblock_name.as_deref(), Some("pblock_slash"));
+        assert_eq!(
+            device.anchors.len(),
+            78,
+            "64 HBM, twelve DDR, control, and P2P_MBOX"
+        );
+
+        let slr0 = device.slot(0, 0).expect("SLR0 slot");
+        assert_eq!(slr0.area.lut, 523_776);
+        assert_eq!(slr0.area.uram, 384);
+        assert_eq!(slr0.wire_cap.north, 18_655);
+
+        let slr1 = device.slot(0, 1).expect("SLR1 slot");
+        assert_eq!(slr1.area.lut, 665_952);
+        assert_eq!(slr1.area.uram, 511);
+        assert_eq!(slr1.wire_cap.south, 18_655);
+        assert_eq!(slr1.wire_cap.north, 18_689);
+
+        // `pblock_hbm_strip` reserves the top HBM register strip in SLR2.
+        let slr2 = device.slot(0, 2).expect("SLR2 slot");
+        assert_eq!(slr2.area.lut, 606_720);
+        assert_eq!(slr2.area.ff, 1_213_440);
+        assert_eq!(slr2.area.dsp, 2_880);
+        assert_eq!(slr2.area.bram_18k, 1_800);
+        assert_eq!(slr2.area.uram, 456);
+        assert_eq!(slr2.wire_cap.south, 18_689);
+
+        for (tag, expected_site, expected_position) in [
+            ("DDR[2]", "NOC_NMU512_X2Y13", Some((20, 975))),
+            ("DDR[9]", "NOC_NMU512_X3Y13", Some((100, 975))),
+            ("S_AXI_CONTROL", "NOC_NSU512_X1Y14", Some((-60, 975))),
+            ("P2P_MBOX", "NOC_NSU512_X3Y10", Some((100, 600))),
+        ] {
+            let anchor = device
+                .anchors
+                .iter()
+                .find(|anchor| anchor.tag == tag)
+                .unwrap_or_else(|| panic!("missing anchor {tag}"));
+            assert_eq!(anchor.site, expected_site, "{tag}");
+            assert_eq!(device.anchor_position_quarters(tag), expected_position);
+        }
     }
 
     #[test]
@@ -387,15 +455,15 @@ mod tests {
             assert_eq!(slots.len(), 1, "{tag} must identify one SLASH endpoint");
             assert_eq!((slots[0].x, slots[0].y), (0, 2), "{tag}");
         }
-        // The routed RM places DDR NoC NMUs on both usable SLRs: DDR[1] is
-        // SLR1, while DDR[0], DDR[2], and DDR[3] are SLR2. The control NSU is
-        // also in SLR2. These tags must follow the RM-side NoC sites, not the
-        // external DDR controllers or an assumed nearest SLR.
+        // The routed RM places DDR NoC NMUs on both usable SLRs: DDR[1] and
+        // DDR[3] are SLR1, while DDR[0] and DDR[2] are SLR2. The control NSU
+        // is also in SLR2. These tags must follow the RM-side NoC sites, not
+        // the external DDR controllers or an assumed nearest SLR.
         for (tag, expected_y) in [
             ("DDR[0]", 2),
             ("DDR[1]", 1),
             ("DDR[2]", 2),
-            ("DDR[3]", 2),
+            ("DDR[3]", 1),
             ("S_AXI_CONTROL", 2),
         ] {
             let slots = device.slots_with_tag(tag).collect::<Vec<_>>();
@@ -462,11 +530,11 @@ mod tests {
     fn v80_models_ddr_and_control_physical_anchors() {
         let device = select_device("v80").expect("v80 resolves");
         for (tag, expected_site, expected_position) in [
-            ("DDR[0]", "NOC_NMU512_X3Y15", Some((100, 1125))),
-            ("DDR[1]", "NOC_NMU512_X2Y12", Some((20, 800))),
-            ("DDR[2]", "NOC_NMU512_X2Y17", Some((20, 1275))),
-            ("DDR[3]", "NOC_NMU512_X1Y17", Some((-60, 1275))),
-            ("S_AXI_CONTROL", "NOC_NSU512_X1Y15", Some((-60, 1125))),
+            ("DDR[0]", "NOC_NMU512_X0Y15", Some((-140, 1125))),
+            ("DDR[1]", "NOC_NMU512_X1Y12", Some((-60, 800))),
+            ("DDR[2]", "NOC_NMU512_X0Y14", Some((-140, 975))),
+            ("DDR[3]", "NOC_NMU512_X2Y12", Some((20, 800))),
+            ("S_AXI_CONTROL", "NOC_NSU512_X0Y16", Some((-140, 1125))),
         ] {
             let anchor = device
                 .anchors

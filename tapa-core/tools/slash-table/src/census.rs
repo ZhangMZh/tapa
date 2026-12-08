@@ -57,14 +57,28 @@ pub struct Census {
 }
 
 pub fn read(output: &Path) -> Result<Census> {
+    parse(
+        &fs::read_to_string(output.join("census.tsv"))?,
+        &fs::read_to_string(output.join("pins.tsv"))?,
+        &fs::read_to_string(output.join("noc.ncr"))?,
+        &fs::read_to_string(output.join("utilization.rpt"))?,
+    )
+}
+
+pub fn parse(
+    census_tsv: &str,
+    pins_tsv: &str,
+    noc_ncr: &str,
+    utilization_rpt: &str,
+) -> Result<Census> {
     let mut census = Census::default();
-    for line in fs::read_to_string(output.join("census.tsv"))?.lines() {
+    for line in census_tsv.lines() {
         census.record(line)?;
     }
     if census.part.is_empty() || census.slrs.is_empty() {
         return Err("incomplete Vivado census".into());
     }
-    for line in fs::read_to_string(output.join("pins.tsv"))?.lines() {
+    for line in pins_tsv.lines() {
         let (name, direction) = line.split_once('\t').ok_or("invalid pin record")?;
         if census
             .pins
@@ -74,7 +88,7 @@ pub fn read(output: &Path) -> Result<Census> {
             return Err(format!("duplicate DCP pin {name}").into());
         }
     }
-    let noc: Noc = serde_json::from_slice(&fs::read(output.join("noc.ncr"))?)?;
+    let noc: Noc = serde_json::from_str(noc_ncr)?;
     for component in noc.components {
         if let Some(name) = component.instance.and_then(|i| {
             i.strip_prefix(&format!("{}/", census.rm_cell))
@@ -89,7 +103,7 @@ pub fn read(output: &Path) -> Result<Census> {
             }
         }
     }
-    census.subtract_static_slls(&fs::read_to_string(output.join("utilization.rpt"))?)?;
+    census.subtract_static_slls(utilization_rpt)?;
     Ok(census)
 }
 

@@ -31,12 +31,12 @@ impl Shell {
 }
 
 #[derive(Parser)]
-#[command(about = "Generate reviewable TAPA tables from a SLASH static DCP and its top-level BD")]
+#[command(about = "Generate reviewable TAPA tables from a SLASH static DCP and its BD")]
 struct Args {
     /// Routed `static_shell_slash.dcp` with its RM black-boxed.
     #[arg(long)]
     checkpoint: PathBuf,
-    /// Matching top.bd from the static-shell build, not `slash_base.bd`.
+    /// Matching static `top.bd` or installed `slash_base.bd`.
     #[arg(long)]
     block_design: PathBuf,
     #[arg(long, value_enum)]

@@ -1,4 +1,4 @@
-//! Read the RM boundary in the static top-level BD, not the RM's placeholder BD.
+//! Read the RM boundary from either the static `top.bd` or an installed `slash_base.bd`.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -17,17 +17,25 @@ struct Document {
 
 #[derive(Deserialize)]
 struct Design {
-    design_info: Info,
+    #[serde(rename = "design_info")]
+    info: Info,
+    #[serde(default)]
     components: Components,
+    #[serde(default)]
+    interface_ports: BTreeMap<String, Bus>,
+    #[serde(default)]
+    ports: BTreeMap<String, Port>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Components {
     slash: Option<Component>,
 }
 
 #[derive(Deserialize)]
 struct Info {
+    #[serde(default)]
+    name: String,
     device: String,
     tool_version: String,
 }
@@ -75,9 +83,18 @@ struct Port {
     parameters: BTreeMap<String, Parameter>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BdSource {
+    /// Static-shell build `top.bd`, carrying parent-assigned apertures and clocks.
+    StaticTop,
+    /// Shipped `slash_base.bd` beside the installed `static_shell_slash.dcp`.
+    InstalledBase,
+}
+
 pub struct Bd {
     pub part: String,
     pub version: String,
+    source: BdSource,
     rm: Component,
 }
 
@@ -109,15 +126,32 @@ pub struct Clock {
 
 pub fn read(path: &Path) -> Result<Bd> {
     let document: Document = serde_json::from_slice(&fs::read(path)?)?;
-    let rm = document.design.components.slash.ok_or(
-        "expected the static top.bd containing component slash; slash_base.bd is insufficient",
-    )?;
+    parse_document(document)
+}
+
+fn parse_document(document: Document) -> Result<Bd> {
+    let (rm, source) = if let Some(rm) = document.design.components.slash {
+        (rm, BdSource::StaticTop)
+    } else if document.design.info.name == "slash_base" {
+        (
+            Component {
+                interface_ports: document.design.interface_ports,
+                ports: document.design.ports,
+            },
+            BdSource::InstalledBase,
+        )
+    } else {
+        return Err(
+            "expected the static top.bd (with component slash) or installed slash_base.bd".into(),
+        );
+    };
     if rm.interface_ports.is_empty() {
         return Err("slash has no interface ports".into());
     }
     Ok(Bd {
-        part: document.design.design_info.device,
-        version: document.design.design_info.tool_version,
+        part: document.design.info.device,
+        version: document.design.info.tool_version,
+        source,
         rm,
     })
 }
@@ -184,7 +218,9 @@ impl Bd {
                     .values()
                     .map(address_range)
                     .collect::<Result<Vec<_>>>()?;
-                bus.check_apertures(name, &apertures)?;
+                if self.source == BdSource::StaticTop {
+                    bus.check_apertures(name, &apertures)?;
+                }
                 Ok(Interface {
                     name: name.clone(),
                     tag,
@@ -197,27 +233,53 @@ impl Bd {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        let clocks = self.describe_clocks(census)?;
+        Ok((interfaces, clocks))
+    }
+
+    fn describe_clocks(&self, census: &Census) -> Result<Vec<Clock>> {
         let clocks = self
             .rm
             .ports
             .iter()
             .filter(|(_, port)| port.kind == "clk")
             .map(|(name, port)| {
-                let frequency_hz =
+                let bd_frequency_hz =
                     number(&port.parameters, "FREQ_HZ")?.ok_or("clock missing FREQ_HZ")?;
-                let period_ns = *census.clocks.get(name).ok_or("DCP clock missing")?;
-                // Vivado reports periods rounded to picoseconds.
-                let frequency = f64::from(u32::try_from(frequency_hz)?);
-                if frequency_hz == 0
-                    || !period_ns.is_finite()
-                    || period_ns <= 0.0
-                    || (period_ns - 1e9 / frequency).abs() > 0.001
-                {
-                    return Err(format!(
-                        "BD/DCP clock mismatch at {name}: {frequency_hz} Hz vs {period_ns} ns"
-                    )
-                    .into());
+                if bd_frequency_hz == 0 {
+                    return Err(format!("zero FREQ_HZ on clock {name}").into());
                 }
+                let period_ns = *census.clocks.get(name).ok_or("DCP clock missing")?;
+                if !period_ns.is_finite() || period_ns <= 0.0 {
+                    return Err(format!("invalid DCP clock period at {name}: {period_ns}").into());
+                }
+                let frequency_hz = match self.source {
+                    BdSource::StaticTop => {
+                        // Vivado reports periods rounded to picoseconds.
+                        let frequency = f64::from(u32::try_from(bd_frequency_hz)?);
+                        if (period_ns - 1e9 / frequency).abs() > 0.001 {
+                            return Err(format!(
+                                "BD/DCP clock mismatch at {name}: {bd_frequency_hz} Hz vs {period_ns} ns"
+                            )
+                            .into());
+                        }
+                        bd_frequency_hz
+                    }
+                    // The placeholder slash_base.bd carries pre-link nominal
+                    // parameters; the routed static DCP holds the shell clock.
+                    BdSource::InstalledBase => {
+                        #[allow(
+                            clippy::cast_possible_truncation,
+                            clippy::cast_sign_loss,
+                            reason = "period_ns is validated positive and finite"
+                        )]
+                        let dcp_hz = (1e9 / period_ns).round() as u64;
+                        if dcp_hz == 0 {
+                            return Err(format!("DCP clock frequency underflow at {name}").into());
+                        }
+                        dcp_hz
+                    }
+                };
                 let associated_interfaces = port
                     .parameters
                     .get("ASSOCIATED_BUSIF")
@@ -235,7 +297,7 @@ impl Bd {
         if clocks.is_empty() {
             return Err("no RM clocks".into());
         }
-        Ok((interfaces, clocks))
+        Ok(clocks)
     }
 }
 
@@ -332,6 +394,8 @@ fn tag(name: &str, bus: &Bus) -> Result<Option<String>> {
         ))
     } else if name == "S_AXILITE_INI" {
         Some(("S_AXI_CONTROL".to_owned(), "Slave", "inimm_rtl"))
+    } else if name == "S_P2P_PL_INI" {
+        Some(("P2P_MBOX".to_owned(), "Slave", "inimm_rtl"))
     } else {
         None
     };
@@ -385,6 +449,66 @@ mod tests {
             quantity("18446744073709551615G").is_err(),
             "reject overflow"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn installed_slash_base_bd_reads_top_level_boundary_and_dcp_clock() -> Result<()> {
+        let doc: Document = serde_json::from_str(
+            r#"{
+                "design": {
+                    "design_info": {
+                        "name": "slash_base",
+                        "device": "xcv80-lsva4737-2MHP-e-S",
+                        "tool_version": "2025.1"
+                    },
+                    "interface_ports": {
+                        "M00_INI": {
+                            "mode": "Master",
+                            "vlnv": "xilinx.com:interface:inimm_rtl:1.0",
+                            "parameters": {"ADDR_WIDTH": {"value": "64"}},
+                            "port_maps": {
+                                "INI": {"physical_name": "M00_INI_internoc", "direction": "O"}
+                            }
+                        },
+                        "S_P2P_PL_INI": {
+                            "mode": "Slave",
+                            "vlnv": "xilinx.com:interface:inimm_rtl:1.0",
+                            "parameters": {"ADDR_WIDTH": {"value": "64"}},
+                            "port_maps": {
+                                "INI": {"physical_name": "S_P2P_PL_INI_internoc", "direction": "I"}
+                            }
+                        }
+                    },
+                    "ports": {
+                        "static_region_clk": {
+                            "type": "clk",
+                            "direction": "I",
+                            "parameters": {"FREQ_HZ": {"value": "400000000"}}
+                        }
+                    }
+                }
+            }"#,
+        )?;
+        let bd = parse_document(doc)?;
+        let census = crate::census::parse(
+            "design\txcv80-lsva4737-2MHP-e-S\t2025.1\ttop_i/slash\n\
+             slr\t1\t0\t0\n\
+             region\t1\tX3Y7\n\
+             site\tNOC_NMU512_X1Y12\t1\tX3Y7\n\
+             site\tNOC_NSU512_X3Y10\t1\tX3Y7\n\
+             clock\tstatic_region_clk\t3.003\n",
+            "M00_INI_internoc\tOUT\nS_P2P_PL_INI_internoc\tIN\nstatic_region_clk\tIN\n",
+            r#"{"Components":[{"Name":"NOC_NMU512_X1Y12","TrafficLInst":"top_i/slash/M00_INI"},{"Name":"NOC_NSU512_X3Y10","TrafficLInst":"top_i/slash/S_P2P_PL_INI"}]}"#,
+            "",
+        )?;
+        let (interfaces, clocks) = bd.describe(&census)?;
+        assert_eq!(interfaces.len(), 2);
+        assert_eq!(interfaces[0].tag.as_deref(), Some("DDR[0]"));
+        assert_eq!(interfaces[1].tag.as_deref(), Some("P2P_MBOX"));
+        assert!(interfaces[0].apertures.is_empty());
+        assert_eq!(clocks.len(), 1);
+        assert_eq!(clocks[0].frequency_hz, 333_000_333);
         Ok(())
     }
 }

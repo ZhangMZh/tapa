@@ -52,8 +52,19 @@ proc collect {checkpoint pblock_name} {
       hbm {
         set nets [get_nets -segments -of_objects $pin]
         set cells [get_cells -of_objects [get_pins -leaf -of_objects $nets -filter {DIRECTION == IN}]]
+        if {[llength $cells] == 1 && [get_property REF_NAME $cells] ne "NOC_NMU_HBM2E"} {
+          # Shells with the static HBM strip register boundary signals in
+          # `<strip>/inst/u_port_<nn>/...` before driving `<strip>/m<nn>_axi_*`.
+          if {[regexp {^(.*)/inst/u_port_([0-9]+)/} [get_property NAME $cells] -> strip_cell port_idx]} {
+            set strip_pin [get_pins -quiet "${strip_cell}/m${port_idx}_axi_araddr\[0\]"]
+            if {[llength $strip_pin] == 1} {
+              set strip_nets [get_nets -segments -of_objects $strip_pin]
+              set cells [get_cells -of_objects [get_pins -leaf -of_objects $strip_nets -filter {DIRECTION == IN}]]
+            }
+          }
+        }
         if {[llength $cells] != 1 || [get_property REF_NAME $cells] ne "NOC_NMU_HBM2E"} {
-          error "Cannot trace $name directly to one HBM NMU: $cells"
+          error "Cannot trace $name to one HBM NMU: $cells"
         }
         puts $out "hbm\t$name\t[get_property LOC $cells]"
       }

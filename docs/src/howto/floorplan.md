@@ -102,13 +102,14 @@ tapa --work-dir work.out link \
   -o vecadd.xclbin
 ```
 
-For `xilinx-slash`, `link` inserts Full register slices on each HBM interface
-selected by the connectivity map, then registers a generated pre-place script
-with Vivado. It anchors the HBM bridges, slices and reset synchronizer to
-SLR2, checks optimized URAM demand against the RM inventory, sources the
-`--floorplan-xdc` file, and requests clock-region replication for eligible
-high-fanout fabric controls. Registering the script in `utils_1` ensures that
-the separate `impl_1` process executes it.
+For `xilinx-slash`, `link` registers a generated post-`opt_design` script in
+Vivado's `utils_1` fileset so the separate `impl_1` process executes it. It
+keeps the HBM interconnect and resets in SLR2 (`slashkit` terminates
+active HBM ports with its own `hbm_strip_bnd` boundary buffers), clears
+`slashkit`'s default whole-kernel `SLR2` assignment when `--floorplan-xdc` is
+supplied, checks optimized URAM demand against `pblock_slash`, sources
+`--floorplan-xdc`, and requests clock-region replication for eligible
+high-fanout fabric controls.
 
 A frame channel (a stream with a `tapa::iframes` or `tapa::oframes` end) is
 placed with its ends. When they land in different slots, each frame-port end
