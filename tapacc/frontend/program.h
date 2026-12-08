@@ -47,6 +47,9 @@ struct Port {
   // A Vitis top's stream argument that reaches a frame port: the slots of
   // the device-memory ring that carries it ([[tapa::ring(S)]], default 4).
   std::optional<uint32_t> ring = std::nullopt;
+  // Stream element is `tapa::axis<T, 0, 0, 0>`: `width` is T's TDATA payload
+  // width and sidebands map 1:1 to TKEEP/TSTRB/TLAST without EoT tokens.
+  bool axis_packet = false;
 };
 
 // One argument of a child invocation: what the child port binds to in the

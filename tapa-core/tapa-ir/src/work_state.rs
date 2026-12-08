@@ -157,6 +157,7 @@ mod tests {
                 tasks: BTreeMap::new(),
                 fifos: BTreeMap::new(),
                 readable_name: "Top".to_string(),
+                self_starting: false,
                 aie_location: Vec::new(),
                 aie_stack_bytes: None,
                 synth: SynthTarget::Hls,

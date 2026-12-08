@@ -189,6 +189,92 @@ fn build_axis_adapter(fifo_name: &str, data_width: u32, is_input: bool) -> Modul
         .with_ports(ports)
 }
 
+/// Build an `axis_pkt_to_stream_adapter` or `stream_to_axis_pkt_adapter`
+/// mapping `{TDATA, TKEEP, TSTRB, TLAST}` 1:1 onto `tapa::axis<T, 0, 0, 0>`.
+fn build_axis_packet_adapter(
+    mm: &mut tapa_rtl::mutation::MutableModule,
+    fifo_name: &str,
+    data_width: u32,
+    is_input: bool,
+) -> ModuleInstance {
+    let fifo_name = sanitize_array_name(fifo_name);
+    let keep_width = data_width.div_ceil(8).max(1);
+    let all_ones_keep = Expr::lit(format!("{keep_width}'b{}", "1".repeat(keep_width as usize)));
+    let has_keep = mm.inner.find_port(&format!("{fifo_name}_TKEEP")).is_some();
+    let has_strb = mm.inner.find_port(&format!("{fifo_name}_TSTRB")).is_some();
+    let mut ports = vec![
+        PortArg::new("clk", Expr::ident(HANDSHAKE_CLK)),
+        PortArg::new("reset", Expr::ident(HANDSHAKE_RST)),
+    ];
+    let module_name = if is_input {
+        ports.extend([
+            PortArg::new("s_axis_tdata", Expr::ident(format!("{fifo_name}_TDATA"))),
+            PortArg::new(
+                "s_axis_tkeep",
+                if has_keep {
+                    Expr::ident(format!("{fifo_name}_TKEEP"))
+                } else {
+                    all_ones_keep.clone()
+                },
+            ),
+            PortArg::new(
+                "s_axis_tstrb",
+                if has_strb {
+                    Expr::ident(format!("{fifo_name}_TSTRB"))
+                } else {
+                    all_ones_keep
+                },
+            ),
+            PortArg::new("s_axis_tvalid", Expr::ident(format!("{fifo_name}_TVALID"))),
+            PortArg::new("s_axis_tready", Expr::ident(format!("{fifo_name}_TREADY"))),
+            PortArg::new("s_axis_tlast", Expr::ident(format!("{fifo_name}_TLAST"))),
+            PortArg::new("m_stream_dout", Expr::ident(format!("{fifo_name}_dout"))),
+            PortArg::new(
+                "m_stream_empty_n",
+                Expr::ident(format!("{fifo_name}_empty_n")),
+            ),
+            PortArg::new("m_stream_read", Expr::ident(format!("{fifo_name}_read"))),
+        ]);
+        "axis_pkt_to_stream_adapter"
+    } else {
+        let keep_conn = if has_keep {
+            Expr::ident(format!("{fifo_name}_TKEEP"))
+        } else {
+            let unused = format!("{fifo_name}_tkeep_unused");
+            let _ = mm.add_signal(super::width_wire(&unused, keep_width));
+            Expr::ident(unused)
+        };
+        let strb_conn = if has_strb {
+            Expr::ident(format!("{fifo_name}_TSTRB"))
+        } else {
+            let unused = format!("{fifo_name}_tstrb_unused");
+            let _ = mm.add_signal(super::width_wire(&unused, keep_width));
+            Expr::ident(unused)
+        };
+        ports.extend([
+            PortArg::new("s_stream_din", Expr::ident(format!("{fifo_name}_din"))),
+            PortArg::new(
+                "s_stream_full_n",
+                Expr::ident(format!("{fifo_name}_full_n")),
+            ),
+            PortArg::new("s_stream_write", Expr::ident(format!("{fifo_name}_write"))),
+            PortArg::new("m_axis_tdata", Expr::ident(format!("{fifo_name}_TDATA"))),
+            PortArg::new("m_axis_tkeep", keep_conn),
+            PortArg::new("m_axis_tstrb", strb_conn),
+            PortArg::new("m_axis_tvalid", Expr::ident(format!("{fifo_name}_TVALID"))),
+            PortArg::new("m_axis_tready", Expr::ident(format!("{fifo_name}_TREADY"))),
+            PortArg::new("m_axis_tlast", Expr::ident(format!("{fifo_name}_TLAST"))),
+        ]);
+        "stream_to_axis_pkt_adapter"
+    };
+    ModuleInstance::new(module_name, format!("tapa_axis_{fifo_name}"))
+        .with_params(vec![ParamArg::new(
+            "DATA_WIDTH",
+            Expr::int(u64::from(data_width)),
+        )])
+        .with_ports(ports)
+}
+
 /// A lone 32-bit word without TLAST waits in the AI Engine interface's
 /// 32-to-64-bit upsizer for a second one, in either direction. AI Engine
 /// streams carry no end-of-transmission token, so every beat of the PLIO
@@ -212,10 +298,10 @@ fn assert_tlast_toward_aie(
     ));
 }
 
-/// Every element an AI Engine task writes toward the PL ends with TLAST (see
-/// `assert_tlast_toward_aie`), which is no end-of-transmission token: the
-/// `adapter` from the AI Engine reads none.
-fn ignore_tlast_from_aie(adapter: &mut ModuleInstance) {
+/// Tie off incoming `s_axis_tlast` to `0` on `axis_to_stream_adapter` when the
+/// upstream AXIS peer frames items with `TLAST` rather than TAPA's out-of-band
+/// empty `EoT` sentinel (AI Engine PLIO outputs and SLASH `p2p_mbox` raw streams).
+fn tie_off_input_tlast(adapter: &mut ModuleInstance) {
     for port in &mut adapter.ports {
         if port.port_name == "s_axis_tlast" {
             port.connection = Expr::lit("1'b0");
@@ -250,7 +336,7 @@ pub(super) fn add_plio_adapter(
     add_plio_axis_ports(mm, &name, width, from_aie);
     let mut adapter = build_axis_adapter(&name, width, from_aie);
     if from_aie {
-        ignore_tlast_from_aie(&mut adapter);
+        tie_off_input_tlast(&mut adapter);
     } else {
         assert_tlast_toward_aie(mm, &mut adapter, &name);
     }
@@ -396,12 +482,16 @@ fn resolve_fifo_width(
     if let Some(task) = producer.task {
         if let Some(binding) = producer.binding {
             if let Some(port) = binding.port.filter(|port| port.cat.is_output_stream()) {
-                return Ok(tapa_protocol::stream_data_wire_width(port.width));
+                return Ok(tapa_protocol::stream_data_wire_width(
+                    port.stream_payload_width(),
+                ));
             }
         }
         for port in &task.ports {
             if port.cat.is_output_stream() {
-                return Ok(tapa_protocol::stream_data_wire_width(port.width));
+                return Ok(tapa_protocol::stream_data_wire_width(
+                    port.stream_payload_width(),
+                ));
             }
         }
     }
@@ -482,10 +572,42 @@ pub fn connect_fifos(
             // this FIFO's name carries the payload width; a plural stream FIFO
             // like `data[0]` maps to the base port `data`. A ring carries
             // the top's frame argument instead (see `rings`).
-            let stream_width = task
+            let top_port = task
                 .port(fifo_name)
-                .ok_or_else(|| CodegenError::FifoWidthUnresolved(fifo_name.clone()))?
-                .width;
+                .ok_or_else(|| CodegenError::FifoWidthUnresolved(fifo_name.clone()))?;
+            let stream_width = top_port.width;
+            let wire_payload_width = top_port.stream_payload_width();
+            let axis_packet = top_port.axis_packet;
+            if axis_packet {
+                let endpoint_ref = if has_consumer {
+                    fifo.consumed_by.as_ref()
+                } else {
+                    fifo.produced_by.as_ref()
+                };
+                if let Some(endpoint) = design_data.fifo_endpoint(task, fifo_name, endpoint_ref) {
+                    if let (Some(child_mm), Some(binding)) =
+                        (modules.get(&endpoint.reference.0), endpoint.binding)
+                    {
+                        let suffix = if has_consumer { "_dout" } else { "_din" };
+                        if let Some(rtl_width) = child_mm
+                            .inner
+                            .get_port_of(binding.port_name, suffix)
+                            .and_then(tapa_rtl::port::Port::bit_width)
+                        {
+                            let expected = wire_payload_width + 1;
+                            if rtl_width != expected {
+                                return Err(CodegenError::AxisPacketWidthMismatch {
+                                    fifo: fifo_name.clone(),
+                                    child: endpoint.reference.0.clone(),
+                                    port: binding.port_name.to_owned(),
+                                    expected,
+                                    actual: rtl_width,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
             let is_vitis_top_axis = task_name == design_data.top
                 && matches!(
                     design_data.target,
@@ -500,7 +622,7 @@ pub fn connect_fifos(
                 for suffix in suffixes {
                     let canonical = format!("{sanitized_fifo_name}{suffix}");
                     let _ = mm.add_signal(if STREAM_DATA_SUFFIXES.contains(suffix) {
-                        super::width_wire(&canonical, stream_width + 1)
+                        super::width_wire(&canonical, wire_payload_width + 1)
                     } else {
                         tapa_rtl::mutation::wire(&canonical)
                     });
@@ -534,29 +656,65 @@ pub fn connect_fifos(
 
             // Check if this should be an AXIS adapter
             if is_vitis_top_axis {
-                // Instantiate AXIS adapter
                 let is_input = has_consumer;
-                let mut adapter = build_axis_adapter(fifo_name, stream_width, is_input);
-                if to_aie && is_input {
-                    ignore_tlast_from_aie(&mut adapter);
-                } else if to_aie {
+                if axis_packet {
                     if let Some(mm) = modules.get_mut(task_name) {
-                        assert_tlast_toward_aie(mm, &mut adapter, &sanitized_fifo_name);
+                        let adapter =
+                            build_axis_packet_adapter(mm, fifo_name, stream_width, is_input);
+                        mm.add_instance(adapter);
                     }
-                }
-                if let Some(mm) = modules.get_mut(task_name) {
-                    mm.add_instance(adapter);
-                    if !is_input
-                        && mm
-                            .inner
-                            .find_port(&format!("{sanitized_fifo_name}_TKEEP"))
-                            .is_some()
-                    {
-                        let keep_width = (tapa_protocol::axis_data_width(stream_width) / 8).max(1);
-                        mm.add_assign(ContinuousAssign::new(
-                            Expr::ident(format!("{sanitized_fifo_name}_TKEEP")),
-                            Expr::lit(format!("{keep_width}'b{}", "1".repeat(keep_width as usize))),
-                        ));
+                } else {
+                    let mut adapter = build_axis_adapter(fifo_name, stream_width, is_input);
+                    let is_slash_p2p_raw = design_data.target == Target::XilinxSlash
+                        && !to_aie
+                        && matches!(
+                            top_port.cat,
+                            tapa_ir::ArgCategory::Istream | tapa_ir::ArgCategory::Ostream
+                        )
+                        && top_port.chan_count.is_none()
+                        && stream_width == tapa_ir::P2P_MBOX_DATA_WIDTH;
+                    if (to_aie || is_slash_p2p_raw) && is_input {
+                        tie_off_input_tlast(&mut adapter);
+                    } else if to_aie {
+                        if let Some(mm) = modules.get_mut(task_name) {
+                            assert_tlast_toward_aie(mm, &mut adapter, &sanitized_fifo_name);
+                        }
+                    } else if is_slash_p2p_raw {
+                        adapter
+                            .params
+                            .push(ParamArg::new("PROPAGATE_EOT", Expr::int(0)));
+                    }
+                    if let Some(mm) = modules.get_mut(task_name) {
+                        mm.add_instance(adapter);
+                        if !is_input {
+                            let keep_width =
+                                (tapa_protocol::axis_data_width(stream_width) / 8).max(1);
+                            let ones = Expr::lit(format!(
+                                "{keep_width}'b{}",
+                                "1".repeat(keep_width as usize)
+                            ));
+                            if mm
+                                .inner
+                                .find_port(&format!("{sanitized_fifo_name}_TKEEP"))
+                                .is_some()
+                            {
+                                mm.add_assign(ContinuousAssign::new(
+                                    Expr::ident(format!("{sanitized_fifo_name}_TKEEP")),
+                                    ones.clone(),
+                                ));
+                            }
+                            if is_slash_p2p_raw
+                                && mm
+                                    .inner
+                                    .find_port(&format!("{sanitized_fifo_name}_TSTRB"))
+                                    .is_some()
+                            {
+                                mm.add_assign(ContinuousAssign::new(
+                                    Expr::ident(format!("{sanitized_fifo_name}_TSTRB")),
+                                    ones,
+                                ));
+                            }
+                        }
                     }
                 }
             }
@@ -902,6 +1060,137 @@ mod tests {
         assert!(
             matches!(err, CodegenError::FifoWidthUnresolved(ref f) if f == "orphan_fifo"),
             "expected FifoWidthUnresolved(orphan_fifo), got {err:?}"
+        );
+    }
+
+    #[test]
+    fn slash_raw_top_streams_disable_eot_sentinel_propagation() {
+        let program = crate::design_from_fixture_json(serde_json::json!({
+            "top": "Top",
+            "target": "xilinx-slash",
+            "tasks": {
+                "Top": {
+                    "readable_name": "Top",
+                    "level": "upper", "srcs": ["Top.cpp"], "include_dirs": [], "defines": [], "synth": "hls",
+                    "ports": [
+                        {"cat": "mmap", "name": "w", "type": "uint64_t*", "width": 512},
+                        {"cat": "istream", "name": "in_s", "type": "tapa::u<512>", "width": 512},
+                        {"cat": "ostream", "name": "out_s", "type": "tapa::u<512>", "width": 512}
+                    ],
+                    "tasks": {
+                        "Worker": [{
+                            "step": -1,
+                            "args": {
+                                "w": {"arg": "w", "cat": "mmap"},
+                                "in_s": {"arg": "in_s", "cat": "istream"},
+                                "out_s": {"arg": "out_s", "cat": "ostream"}
+                            }
+                        }]
+                    },
+                    "fifos": {
+                        "in_s": {"consumed_by": ["Worker", 0]},
+                        "out_s": {"produced_by": ["Worker", 0]}
+                    }
+                },
+                "Worker": {
+                    "readable_name": "Worker",
+                    "level": "lower", "srcs": ["Top.cpp"], "include_dirs": [], "defines": [], "synth": "hls",
+                    "ports": [
+                        {"cat": "mmap", "name": "w", "type": "uint64_t*", "width": 512},
+                        {"cat": "istream", "name": "in_s", "type": "tapa::u<512>", "width": 512},
+                        {"cat": "ostream", "name": "out_s", "type": "tapa::u<512>", "width": 512}
+                    ],
+                    "tasks": {}, "fifos": {}
+                }
+            }
+        }));
+        let mut state = TopologyWithRtl::new(program);
+        state
+            .attach_module(
+                "Top",
+                tapa_rtl::VerilogModule::parse(
+                    "module Top(\
+                       input wire ap_clk, input wire ap_rst_n,\
+                       input wire [511:0] in_s_TDATA, input wire in_s_TVALID, output wire in_s_TREADY, input wire [0:0] in_s_TLAST,\
+                       output wire [511:0] out_s_TDATA, output wire out_s_TVALID, input wire out_s_TREADY,\
+                       output wire [63:0] out_s_TKEEP, output wire [63:0] out_s_TSTRB, output wire [0:0] out_s_TLAST\
+                     ); endmodule",
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let (design, mut modules, _, _) = crate::passes::split_views(&mut state);
+        connect_fifos(design, &mut modules, "Top").unwrap();
+        let emitted = state.module_map["Top"].emit().unwrap();
+        assert!(emitted.contains(".s_axis_tlast(1'b0)"), "got:\n{emitted}");
+        assert!(emitted.contains(".PROPAGATE_EOT(0)"), "got:\n{emitted}");
+        assert!(emitted.contains("out_s_TSTRB"), "got:\n{emitted}");
+    }
+
+    #[test]
+    fn axis_packet_width_mismatch_fails_closed() {
+        let program = crate::design_from_fixture_json(serde_json::json!({
+            "top": "Top",
+            "target": "xilinx-slash",
+            "tasks": {
+                "Top": {
+                    "readable_name": "Top",
+                    "level": "upper", "srcs": ["Top.cpp"], "include_dirs": [], "defines": [], "synth": "hls",
+                    "ports": [
+                        {"cat": "istream", "name": "in_s", "type": "tapa::axis<tapa::u<512>>", "width": 512, "axis_packet": true}
+                    ],
+                    "tasks": {
+                        "Worker": [{
+                            "step": -1,
+                            "args": {"in_s": {"arg": "in_s", "cat": "istream"}}
+                        }]
+                    },
+                    "fifos": {
+                        "in_s": {"consumed_by": ["Worker", 0]}
+                    }
+                },
+                "Worker": {
+                    "readable_name": "Worker",
+                    "level": "lower", "srcs": ["Top.cpp"], "include_dirs": [], "defines": [], "synth": "hls",
+                    "ports": [
+                        {"cat": "istream", "name": "in_s", "type": "tapa::axis<tapa::u<512>>", "width": 512, "axis_packet": true}
+                    ],
+                    "tasks": {}, "fifos": {}
+                }
+            }
+        }));
+        let mut state = TopologyWithRtl::new(program);
+        state
+            .attach_module(
+                "Top",
+                tapa_rtl::VerilogModule::parse(
+                    "module Top(input wire ap_clk, input wire ap_rst_n,\
+                     input wire [511:0] in_s_TDATA, input wire in_s_TVALID, output wire in_s_TREADY, input wire in_s_TLAST); endmodule",
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        state
+            .attach_module(
+                "Worker",
+                tapa_rtl::VerilogModule::parse(
+                    "module Worker(input wire [512:0] in_s_s_dout, input wire in_s_s_empty_n, output wire in_s_s_read); endmodule",
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let (design, mut modules, _, _) = crate::passes::split_views(&mut state);
+        let err = connect_fifos(design, &mut modules, "Top").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CodegenError::AxisPacketWidthMismatch {
+                    expected: 666,
+                    actual: 513,
+                    ..
+                }
+            ),
+            "got: {err:?}"
         );
     }
 }

@@ -64,5 +64,26 @@ TEST(TypeArgs, BitWidth) {
   EXPECT_EQ(BitWidth(b.ast->getASTContext(), b.param->getType()), 64u);
 }
 
+TEST(TypeArgs, AxisPacketUsesPayloadWidthForTopStreams) {
+  auto b = BuildParam(R"cpp(
+    namespace tapa {
+    template <int W>
+    struct u {
+      char storage[128];
+    };
+    template <typename T, int WUser = 0, int WId = 0, int WDest = 0>
+    struct axis {
+      T data;
+      char sidebands[24];
+    };
+    }  // namespace tapa
+    void probe(tapa::istream<tapa::axis<tapa::u<512>>>& s) { (void)s.read(); }
+  )cpp");
+  EXPECT_EQ(StreamElementWidth(b.param, /*slash_axis_packets=*/true), 512u);
+  EXPECT_EQ(AxisDataWidth(b.param, /*slash_axis_packets=*/true), 512u);
+  EXPECT_EQ(StreamElementWidth(b.param, /*slash_axis_packets=*/false),
+            152u * 8u);
+}
+
 }  // namespace
 }  // namespace tapa::cc

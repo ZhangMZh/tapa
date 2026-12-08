@@ -16,7 +16,8 @@ namespace tapa::cc {
 // does not optimize the port away. `qdma` selects the Vitis AXI-stream form
 // (no peek; a qdma_axis write type).
 void EmitDummyStreamRW(const clang::ParmVarDecl* param, TapaKind kind,
-                       CodeSink& out, bool qdma);
+                       CodeSink& out, bool qdma,
+                       bool slash_axis_packets = false);
 
 // Emit a dummy volatile read of an mmap offset / scalar (or each channel of an
 // mmap array) so the port survives dead-code elimination.

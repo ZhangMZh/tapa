@@ -972,5 +972,116 @@ TEST(Rewrite, TargetAttrIsDroppedOnceConsumed) {
   EXPECT_FALSE(Contains(code, "[[#ifdef")) << code;
 }
 
+TEST(Rewrite, SlashPureStreamDetachedTopUsesApCtrlNoneAndAxisPacketMetadata) {
+  constexpr char kSlashMbox[] = R"cpp(
+    namespace tapa {
+    inline constexpr int detach = -1;
+    template <int W>
+    struct u {
+      char storage[128];
+    };
+    template <typename T, int WUser = 0, int WId = 0, int WDest = 0>
+    struct axis {
+      T data;
+      char sidebands[24];
+    };
+    }  // namespace tapa
+    using Pkt = tapa::axis<tapa::u<512>>;
+    void Loopback(tapa::istream<Pkt>& in_s, tapa::ostream<Pkt>& out_s) {
+      for (;;) {
+        out_s.write(in_s.read());
+      }
+    }
+    void Top(tapa::istream<Pkt>& in_s, tapa::ostream<Pkt>& out_s) {
+      tapa::task().invoke<tapa::detach>(Loopback, in_s, out_s);
+    }
+  )cpp";
+  const TreePipelineRun run = test_support::RunTreePipeline(
+      {VirtualTu{"/proj/src/mbox.cpp", kSlashMbox}}, "Top",
+      TempRoot("rewrite", "slash_mbox"), {"-std=c++17"}, {},
+      {{"Top", SynthTarget::kXilinxSlash},
+       {"Loopback", SynthTarget::kXilinxSlash}});
+  ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
+  const std::string& code = run.files.at("mbox.cpp");
+  EXPECT_TRUE(Contains(code, "hls::stream<qdma_axis<512, 0, 0, 0> >& in_s"))
+      << code;
+  EXPECT_TRUE(Contains(code, "hls::stream<qdma_axis<512, 0, 0, 0> >& out_s"))
+      << code;
+  EXPECT_TRUE(
+      Contains(code, "#pragma HLS interface ap_ctrl_none port = return"))
+      << code;
+  EXPECT_FALSE(Contains(code, "#pragma HLS interface s_axilite port = return"))
+      << code;
+
+  const nlohmann::json graph = nlohmann::json::parse(run.json);
+  EXPECT_EQ(graph["tasks"]["Top"]["self_starting"], true);
+  EXPECT_FALSE(graph["tasks"]["Loopback"].contains("self_starting"));
+  const nlohmann::json& top_ports = graph["tasks"]["Top"]["ports"];
+  ASSERT_EQ(top_ports.size(), 2u);
+  EXPECT_EQ(top_ports[0]["width"], 512);
+  EXPECT_EQ(top_ports[0]["axis_packet"], true);
+  EXPECT_EQ(top_ports[1]["width"], 512);
+  EXPECT_EQ(top_ports[1]["axis_packet"], true);
+}
+
+TEST(Rewrite, SlashHybridMmapAndStreamTopRetainsSAxiLiteReturn) {
+  constexpr char kSlashHybrid[] = R"cpp(
+    namespace tapa {
+    inline constexpr int detach = -1;
+    template <int W>
+    struct u {
+      char storage[128];
+    };
+    }  // namespace tapa
+    using Word = tapa::u<512>;
+    void Worker(tapa::mmap<const Word> weights, tapa::istream<Word>& in_s,
+                tapa::ostream<Word>& out_s) {
+      for (;;) {
+        out_s.write(in_s.read());
+      }
+    }
+    void Top(tapa::mmap<const Word> weights, tapa::istream<Word>& in_s,
+             tapa::ostream<Word>& out_s) {
+      tapa::task().invoke<tapa::detach>(Worker, weights, in_s, out_s);
+    }
+  )cpp";
+  const TreePipelineRun run = test_support::RunTreePipeline(
+      {VirtualTu{"/proj/src/hybrid.cpp", kSlashHybrid}}, "Top",
+      TempRoot("rewrite", "slash_hybrid"), {"-std=c++17"}, {},
+      {{"Top", SynthTarget::kXilinxSlash},
+       {"Worker", SynthTarget::kXilinxSlash}});
+  ASSERT_TRUE(run.ok) << (run.diags.empty() ? run.json : run.diags.front());
+  const std::string& code = run.files.at("hybrid.cpp");
+  EXPECT_TRUE(Contains(
+      code, "#pragma HLS interface s_axilite port = return bundle = control"))
+      << code;
+  const nlohmann::json graph = nlohmann::json::parse(run.json);
+  EXPECT_FALSE(graph["tasks"]["Top"].contains("self_starting"));
+}
+
+TEST(Rewrite, TopAxisPacketRejectsNonZeroUserIdDestWidths) {
+  constexpr char kBadSideband[] = R"cpp(
+    namespace tapa {
+    template <int W>
+    struct u {
+      char storage[128];
+    };
+    template <typename T, int WUser = 0, int WId = 0, int WDest = 0>
+    struct axis {
+      T data;
+      char sidebands[24];
+    };
+    }  // namespace tapa
+    using BadPkt = tapa::axis<tapa::u<512>, 4, 0, 0>;
+    void Leaf(tapa::istream<BadPkt>& in_s) {}
+    void Top(tapa::istream<BadPkt>& in_s) { tapa::task().invoke(Leaf, in_s); }
+  )cpp";
+  const TreePipelineRun run = test_support::RunTreePipeline(
+      {VirtualTu{"/proj/src/bad_axis.cpp", kBadSideband}}, "Top",
+      TempRoot("rewrite", "bad_axis"), {"-std=c++17"}, {},
+      {{"Top", SynthTarget::kXilinxSlash}});
+  EXPECT_FALSE(run.ok);
+}
+
 }  // namespace
 }  // namespace tapa::cc

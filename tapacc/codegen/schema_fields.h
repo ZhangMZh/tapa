@@ -37,6 +37,7 @@ inline constexpr const char* kFieldPlKernelDefines = "pl_kernel_defines";
 inline constexpr const char* kFieldLevel = "level";
 inline constexpr const char* kFieldSynth = "synth";
 inline constexpr const char* kFieldReadableName = "readable_name";
+inline constexpr const char* kFieldSelfStarting = "self_starting";
 inline constexpr const char* kFieldPorts = "ports";
 inline constexpr const char* kFieldFifos = "fifos";
 
@@ -49,6 +50,7 @@ inline constexpr const char* kFieldChanCount = "chan_count";
 inline constexpr const char* kFieldChanSize = "chan_size";
 inline constexpr const char* kFieldFrame = "frame";
 inline constexpr const char* kFieldRing = "ring";
+inline constexpr const char* kFieldAxisPacket = "axis_packet";
 inline constexpr const char* kFieldAieMovers = "aie_movers";
 inline constexpr const char* kFieldReads = "reads";
 inline constexpr const char* kFieldWrites = "writes";

@@ -49,17 +49,38 @@ uint32_t ElementWidth(const clang::ParmVarDecl* param);
 // `tapa::i<W>`, `ap_uint<W>`, `ap_int<W>`), or nullopt for any other type.
 std::optional<uint32_t> ArbitraryIntWidth(clang::QualType type);
 
-// Stream payload width: arbitrary-precision integers use their declared W,
-// while other elements retain their object-layout width.
-uint32_t StreamElementWidth(const clang::ParmVarDecl* param);
+// Metadata extracted from `tapa::axis<T, WUser, WId, WDest>`.
+struct AxisPacketInfo {
+  uint32_t data_width = 0;
+  int64_t user_width = 0;
+  int64_t id_width = 0;
+  int64_t dest_width = 0;
+
+  bool has_sideband_ids() const {
+    return user_width != 0 || id_width != 0 || dest_width != 0;
+  }
+};
+
+// Recognizes `tapa::axis<T, WUser, WId, WDest>`, returning its TDATA payload
+// width and optional sideband widths, or nullopt for any other type.
+std::optional<AxisPacketInfo> AxisPacketType(const clang::ASTContext& ctx,
+                                             clang::QualType type);
+
+// Stream payload width: on `xilinx-slash` (`slash_axis_packets = true`),
+// `tapa::axis<T, 0, 0, 0>` uses T's payload width; arbitrary-precision integers
+// use their declared W, while other elements retain their object-layout width.
+uint32_t StreamElementWidth(const clang::ParmVarDecl* param,
+                            bool slash_axis_packets = false);
 
 // A scalar port's width, as HLS sizes its control register: an
 // arbitrary-precision integer's declared W (its object is wider: a
 // `tapa::u<80>` occupies 128 bits), any other type's object-layout width.
 uint32_t ScalarWidth(const clang::ASTContext& ctx, clang::QualType type);
 
-// Byte-aligned TDATA width of the unsigned QDMA envelope at the Vitis top.
-uint32_t AxisDataWidth(const clang::ParmVarDecl* param);
+// Byte-aligned TDATA width of the unsigned QDMA envelope at the Vitis/SLASH
+// top.
+uint32_t AxisDataWidth(const clang::ParmVarDecl* param,
+                       bool slash_axis_packets = false);
 
 // Channel count (template arg at index 1) of an array-interface port, or 0.
 int64_t ArraySize(const clang::ParmVarDecl* param);

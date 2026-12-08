@@ -67,6 +67,7 @@ fn task_graph(ports: Vec<Port>) -> TaskGraph {
             defines: Vec::new(),
             pl_kernel_defines: Vec::new(),
             readable_name: "vadd".to_owned(),
+            self_starting: false,
             aie_location: Vec::new(),
             aie_stack_bytes: None,
             synth: SynthTarget::Hls,
@@ -108,6 +109,7 @@ fn port(name: &str, cat: ArgCategory, width: u32, chan_count: Option<u32>) -> Po
         mmap_addr_width: matches!(cat, ArgCategory::Mmap | ArgCategory::AsyncMmap).then_some(64),
         aie_movers: None,
         ring: None,
+        axis_packet: false,
     }
 }
 

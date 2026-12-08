@@ -145,7 +145,8 @@ void XilinxBackend::EmitStreamPort(const PortContext& p, CodeSink& out) const {
   }
   if (lvl == Lvl::kTop) {
     out.Pragma({"HLS interface axis port =", p.param->getNameAsString()});
-    EmitDummyStreamRW(p.param, p.kind, out, /*qdma=*/true);
+    EmitDummyStreamRW(p.param, p.kind, out, /*qdma=*/true,
+                      p.slash_axis_packets);
     return;
   }
   if (IsFramesPort(p.kind)) {  // only on a leaf: tapacc rejects the rest
@@ -323,7 +324,8 @@ void RewriteDeclSignature(const TaskModel& task, Lvl lvl,
       // `tapa::istream` disaggregated `_s_*` member ports.
       if (const auto* arg = GetTemplateArg(param->getType(), 0)) {
         if (arg->getKind() == clang::TemplateArgument::Type) {
-          const uint32_t w = AxisDataWidth(param);
+          const uint32_t w =
+              AxisDataWidth(param, task.target == SynthTarget::kXilinxSlash);
           edits.ReplaceText(
               param->getTypeSourceInfo()->getTypeLoc().getSourceRange(),
               "hls::stream<qdma_axis<" + std::to_string(w) + ", 0, 0, 0> >&");
@@ -358,18 +360,40 @@ void RewriteDeclSignature(const TaskModel& task, Lvl lvl,
 // The Vitis top's definition: a shell of its interface `lines`, wrapped in
 // extern "C" (Vitis only links extern-C kernels).
 void WrapTopDefinition(const clang::FunctionDecl* def, const std::string& lines,
-                       EditSink& edits) {
-  // The shell carries an s_axilite return-control pragma.
+                       bool ap_ctrl_none, EditSink& edits) {
+  const char* return_pragma =
+      ap_ctrl_none ? "#pragma HLS interface ap_ctrl_none port = return\n}\n"
+                   : "#pragma HLS interface s_axilite port = return bundle = "
+                     "control\n}\n";
   edits.ReplaceText(def->getBody()->getSourceRange(),
-                    "{\n" + lines +
-                        "#pragma HLS interface s_axilite port = return bundle "
-                        "= control\n}\n");
+                    "{\n" + lines + return_pragma);
   edits.InsertTextAfter(def->getBeginLoc(), "extern \"C\" {\n\n");
   edits.InsertTextAfterToken(def->getEndLoc(), "\n\n}  // extern \"C\"\n");
   RemoveInline(def, edits);
 }
 
 }  // namespace
+
+bool IsSelfStartingSlashTop(const TaskModel& task) {
+  if (task.target != SynthTarget::kXilinxSlash ||
+      task.level != TaskLevel::kUpper || task.ports.empty() ||
+      !task.rings.empty() || task.instances.empty()) {
+    return false;
+  }
+  for (const Port& port : task.ports) {
+    if ((port.kind != TapaKind::kIStream && port.kind != TapaKind::kOStream) ||
+        port.ring.has_value()) {
+      return false;
+    }
+  }
+  for (const auto& [callee, instances] : task.instances) {
+    if (instances.empty()) return false;
+    for (const Instance& inst : instances) {
+      if (inst.step >= 0) return false;
+    }
+  }
+  return true;
+}
 
 void XilinxBackend::RewriteSignature(const TaskModel& task, bool is_top,
                                      EditSink& edits) const {
@@ -430,9 +454,10 @@ void XilinxBackend::RewriteTaskFunc(const TaskModel& task, bool is_top,
 
   // Top level in Vitis mode: every declaration (forward decl + definition)
   // is wrapped in extern "C" (Vitis only links extern-C kernels).
+  const bool ap_ctrl_none = IsSelfStartingSlashTop(task);
   for (const clang::FunctionDecl* decl : func->redecls()) {
     if (decl->isThisDeclarationADefinition()) {
-      WrapTopDefinition(decl, lines, edits);
+      WrapTopDefinition(decl, lines, ap_ctrl_none, edits);
     } else {
       WrapTaskDeclExternC(decl, edits);
     }
@@ -442,14 +467,16 @@ void XilinxBackend::RewriteTaskFunc(const TaskModel& task, bool is_top,
 void XilinxBackend::RewritePlKernel(const TaskModel& top,
                                     EditSink& edits) const {
   RewriteDeclSignature(top, Lvl::kTop, top.def, edits);
-  WrapTopDefinition(top.def, InterfaceLines(top, /*is_top=*/true), edits);
+  WrapTopDefinition(top.def, InterfaceLines(top, /*is_top=*/true),
+                    /*ap_ctrl_none=*/false, edits);
 }
 
 std::string XilinxBackend::InterfaceLines(const TaskModel& task,
                                           bool is_top) const {
   const Lvl lvl = LvlOf(task.level, is_top, is_vitis_);
   CodeSink sink;
-  EmitPortPreambles(task.def, task.level, is_top, sink, &task.rings);
+  EmitPortPreambles(task.def, task.level, is_top, sink, &task.rings,
+                    task.target == SynthTarget::kXilinxSlash);
   if (lvl == Lvl::kTop) {
     for (const auto& [name, slots] : task.rings) {
       const std::string host = RingHostFramesName(name);

@@ -1393,6 +1393,7 @@ fn plio_port(name: String, input: bool, ctype: String, width: u32, plio: u32) ->
         mmap_addr_width: None,
         aie_movers: None,
         ring: None,
+        axis_packet: false,
     }
 }
 

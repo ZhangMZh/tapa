@@ -140,7 +140,8 @@ void CheckParamShape(const clang::ASTContext& ctx,
 }  // namespace
 
 std::vector<Port> BuildPorts(const clang::ASTContext& ctx,
-                             const clang::FunctionDecl* task) {
+                             const clang::FunctionDecl* task,
+                             bool slash_axis_packets) {
   // Ports as the parameters spell them; the AI Engine knobs are read later,
   // once the task's target is known.
   std::vector<Port> ports;
@@ -175,11 +176,19 @@ std::vector<Port> BuildPorts(const clang::ASTContext& ctx,
                        "width is the element's, so define the type there")
           << elem << name << task->getNameAsString();
     }
-    const uint32_t elem_width = incomplete ? 0
-                                : IsStreamInterface(kind)
-                                    ? StreamElementWidth(param)
-                                : IsMmapInterface(kind) ? ElementWidth(param)
-                                                        : 0;
+    const uint32_t elem_width =
+        incomplete ? 0
+        : IsStreamInterface(kind)
+            ? StreamElementWidth(param, slash_axis_packets)
+        : IsMmapInterface(kind) ? ElementWidth(param)
+                                : 0;
+    const std::optional<AxisPacketInfo> axis_pkt =
+        (slash_axis_packets && IsStreamInterface(kind) && elem_arg != nullptr &&
+         elem_arg->getKind() == clang::TemplateArgument::Type)
+            ? AxisPacketType(ctx, elem_arg->getAsType())
+            : std::nullopt;
+    const bool is_axis_pkt =
+        axis_pkt.has_value() && !axis_pkt->has_sideband_ids();
 
     switch (kind) {
       case TapaKind::kMmap:
@@ -204,15 +213,21 @@ std::vector<Port> BuildPorts(const clang::ASTContext& ctx,
         break;
 
       case TapaKind::kIStream:
-      case TapaKind::kOStream:
-        ports.push_back(Port{name, kind, elem, elem_width});
+      case TapaKind::kOStream: {
+        Port p{name, kind, elem, elem_width};
+        p.axis_packet = is_axis_pkt;
+        ports.push_back(std::move(p));
         break;
+      }
 
       case TapaKind::kIStreams:
-      case TapaKind::kOStreams:
-        ports.push_back(Port{name, kind, elem, elem_width,
-                             IntArg(ctx, param, 1, "channel count")});
+      case TapaKind::kOStreams: {
+        Port p{name, kind, elem, elem_width,
+               IntArg(ctx, param, 1, "channel count")};
+        p.axis_packet = is_axis_pkt;
+        ports.push_back(std::move(p));
         break;
+      }
 
       // The frame size is the type's; ReadFrameAttrs checks the rest.
       case TapaKind::kIFrames:

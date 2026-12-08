@@ -292,5 +292,38 @@ TEST(Ports, MmapFamilyRequiresValue) {
   }
 }
 
+TEST(Ports, AxisPacketStreamsRecordPayloadWidthAndFlag) {
+  auto b = ParseProbe(R"cpp(
+    namespace tapa {
+    template <int W>
+    struct u {
+      char storage[128];
+    };
+    template <typename T, int WUser = 0, int WId = 0, int WDest = 0>
+    struct axis {
+      T data;
+      char sidebands[24];
+    };
+    }  // namespace tapa
+    void probe(tapa::istream<tapa::axis<tapa::u<512>>>& in_s,
+               tapa::ostream<tapa::u<512>>& raw_out) {
+      (void)in_s.read();
+    }
+  )cpp");
+  const std::vector<Port> slash_ports =
+      BuildPorts(b.ast->getASTContext(), b.fn, /*slash_axis_packets=*/true);
+  ASSERT_EQ(slash_ports.size(), 2u);
+  EXPECT_EQ(slash_ports[0].width, 512u);
+  EXPECT_TRUE(slash_ports[0].axis_packet);
+  EXPECT_EQ(slash_ports[1].width, 512u);
+  EXPECT_FALSE(slash_ports[1].axis_packet);
+
+  const std::vector<Port> default_ports =
+      BuildPorts(b.ast->getASTContext(), b.fn, /*slash_axis_packets=*/false);
+  ASSERT_EQ(default_ports.size(), 2u);
+  EXPECT_EQ(default_ports[0].width, 152u * 8u);
+  EXPECT_FALSE(default_ports[0].axis_packet);
+}
+
 }  // namespace
 }  // namespace tapa::cc

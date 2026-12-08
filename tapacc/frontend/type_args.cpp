@@ -110,24 +110,56 @@ std::optional<uint32_t> ArbitraryIntWidth(clang::QualType type) {
   return static_cast<uint32_t>(*width);
 }
 
-uint32_t StreamElementWidth(const clang::ParmVarDecl* param) {
+std::optional<AxisPacketInfo> AxisPacketType(const clang::ASTContext& ctx,
+                                             clang::QualType type) {
+  type = PeelType(type).getCanonicalType();
+  const auto* record = type->getAsRecordDecl();
+  if (record == nullptr || record->getQualifiedNameAsString() != "tapa::axis") {
+    return std::nullopt;
+  }
+  const auto* arg0 = GetTemplateArg(type, 0);
+  if (arg0 == nullptr || arg0->getKind() != clang::TemplateArgument::Type) {
+    return std::nullopt;
+  }
+  const clang::QualType elem = arg0->getAsType();
+  const uint32_t data_width = ArbitraryIntWidth(elem).value_or(
+      elem->isIncompleteType() ? 0 : BitWidth(ctx, elem));
+  return AxisPacketInfo{
+      data_width,
+      IntTemplateArg(type, 1).value_or(0),
+      IntTemplateArg(type, 2).value_or(0),
+      IntTemplateArg(type, 3).value_or(0),
+  };
+}
+
+uint32_t StreamElementWidth(const clang::ParmVarDecl* param,
+                            bool slash_axis_packets) {
   const auto* arg = GetTemplateArg(param->getType(), 0);
   if (arg == nullptr || arg->getKind() != clang::TemplateArgument::Type) {
     return 0;
   }
-  if (const std::optional<uint32_t> width =
-          ArbitraryIntWidth(arg->getAsType())) {
+  const clang::QualType elem = arg->getAsType();
+  if (slash_axis_packets) {
+    if (const std::optional<AxisPacketInfo> axis =
+            AxisPacketType(param->getASTContext(), elem)) {
+      if (!axis->has_sideband_ids()) return axis->data_width;
+      return elem->isIncompleteType() ? axis->data_width
+                                      : BitWidth(param->getASTContext(), elem);
+    }
+  }
+  if (const std::optional<uint32_t> width = ArbitraryIntWidth(elem)) {
     return *width;
   }
-  return BitWidth(param->getASTContext(), arg->getAsType());
+  return elem->isIncompleteType() ? 0 : BitWidth(param->getASTContext(), elem);
 }
 
 uint32_t ScalarWidth(const clang::ASTContext& ctx, clang::QualType type) {
   return ArbitraryIntWidth(type).value_or(BitWidth(ctx, type));
 }
 
-uint32_t AxisDataWidth(const clang::ParmVarDecl* param) {
-  const uint32_t width = StreamElementWidth(param);
+uint32_t AxisDataWidth(const clang::ParmVarDecl* param,
+                       bool slash_axis_packets) {
+  const uint32_t width = StreamElementWidth(param, slash_axis_packets);
   return (width + 7) / 8 * 8;
 }
 

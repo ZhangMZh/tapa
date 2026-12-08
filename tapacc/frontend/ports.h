@@ -15,7 +15,8 @@ namespace tapa::cc {
 // and `hmap` stay single but carry `chan_count` (and `hmap` a `chan_size`);
 // everything else is one port.
 std::vector<Port> BuildPorts(const clang::ASTContext& ctx,
-                             const clang::FunctionDecl* task);
+                             const clang::FunctionDecl* task,
+                             bool slash_axis_packets = false);
 
 // Reads `[[tapa::frame(N)]]` onto a leaf task's stream ports on every target,
 // from every redeclaration so a forward declaration and its definition agree.

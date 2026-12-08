@@ -117,6 +117,7 @@ pub const SUPPORT_MODULES: &[&str] = &[
     "axi_crossbar_wr",
     "axi_register_rd",
     "axi_register_wr",
+    "axis_pkt_to_stream_adapter",
     "axis_to_stream_adapter",
     "burst_split",
     "detect_burst",
@@ -136,6 +137,7 @@ pub const SUPPORT_MODULES: &[&str] = &[
     "relay_station",
     "ring_count",
     "stream_to_axis_adapter",
+    "stream_to_axis_pkt_adapter",
     "tapa_control_pipeline",
     "tapa_control_pipeline_stage",
     "tapa_global_controller",
@@ -565,6 +567,18 @@ impl TaskGraph {
                                 "the hmap port `{child_name}.{}` takes an hmap of its own \
                                  shape, which `{task_name}.{bound}` is not",
                                 port.name
+                            )
+                        }
+                        Some(Some(port))
+                            if port.cat.is_stream()
+                                && task.port(bound).is_some_and(|parent| {
+                                    parent.axis_packet != port.axis_packet
+                                }) =>
+                        {
+                            format!(
+                                "stream port `{child_name}.{}` has axis_packet={}, \
+                                 which disagrees with `{task_name}.{bound}`",
+                                port.name, port.axis_packet
                             )
                         }
                         Some(Some(_)) => continue,

@@ -1,7 +1,39 @@
-//! Plain-data model for external memory connectivity.
+//! Plain-data model for external memory and SLASH `p2p_mbox` connectivity.
 
 use std::collections::BTreeMap;
 use std::fmt;
+
+/// Required element payload width (bits) of a SLASH `p2p_mbox` AXI4-Stream port.
+pub const P2P_MBOX_DATA_WIDTH: u32 = 512;
+
+/// Device-table anchor tag of the compute shell's `p2p_mbox` NoC endpoint.
+pub const P2P_MBOX_TAG: &str = "P2P_MBOX";
+
+/// Default `axis_data_fifo` depth `slashkit` inserts on `p2p_mbox.axis_out`
+/// when `stream_connect=` omits an explicit `:depth` suffix.
+pub const P2P_MBOX_DEFAULT_OUT_FIFO_DEPTH: u32 = 512;
+
+/// Direction of a SLASH `p2p_mbox` stream endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum P2pMboxDirection {
+    /// Host/GPU → PL stream (`p2p_mbox.axis_out`).
+    AxisOut,
+    /// PL → Host ring DMA stream (`p2p_mbox.axis_in`).
+    AxisIn,
+}
+
+/// One validated top-level stream port bound to SLASH's `p2p_mbox`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct P2pStreamBinding {
+    /// Logical top-task port name.
+    pub port: String,
+    /// Which `p2p_mbox` endpoint this port connects to.
+    pub direction: P2pMboxDirection,
+    /// Depth of the `axis_data_fifo` `slashkit` instantiates on this link, or
+    /// `None` when `slashkit` wires the port directly without a FIFO
+    /// (`p2p_mbox.axis_in` without `:depth`).
+    pub fifo_depth: Option<u32>,
+}
 
 /// A kernel argument named by a connectivity entry.
 #[derive(

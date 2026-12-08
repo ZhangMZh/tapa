@@ -344,10 +344,6 @@ pub fn control_fsm(ctx: &mut TaskPassCtx<'_>) -> Result<(), CodegenError> {
 
 /// Task pass: instantiate the top-level `s_axi` control slave (top task
 /// only).
-#[allow(
-    clippy::unnecessary_wraps,
-    reason = "every pass shares one signature so the stage table stays uniform"
-)]
 pub fn s_axi_control(ctx: &mut TaskPassCtx<'_>) -> Result<(), CodegenError> {
     if ctx.inputs.is_top_task {
         self::s_axi::instantiate_top_control_s_axi(
@@ -355,7 +351,7 @@ pub fn s_axi_control(ctx: &mut TaskPassCtx<'_>) -> Result<(), CodegenError> {
             &mut ctx.modules,
             ctx.name,
             ctx.inputs.top_instantiates_control_s_axi,
-        );
+        )?;
     }
     Ok(())
 }

@@ -177,6 +177,7 @@ nlohmann::json PortJson(const Port& port) {
   if (port.chan_size) j[kFieldChanSize] = *port.chan_size;
   if (port.frame) j[kFieldFrame] = *port.frame;
   if (port.ring) j[kFieldRing] = *port.ring;
+  if (port.axis_packet) j[kFieldAxisPacket] = true;
   if (port.aie_reads || port.aie_writes) {
     nlohmann::json& movers = j[kFieldAieMovers] = nlohmann::json::object();
     if (port.aie_reads) movers[kFieldReads] = *port.aie_reads;
@@ -1068,11 +1069,41 @@ void ProgramBuilder::FillOwnedTasks(int tu, Program& view,
     if (task.owner_tu != tu) continue;
     TaskModel& model = view.tasks.at(task.model.name);
     // Ports, instances, and streams exist only where the definition is.
-    model.ports = BuildPorts(ctx, model.def);
+    const bool slash_axis_packets =
+        default_target_ == SynthTarget::kXilinxSlash ||
+        model.target == SynthTarget::kXilinxSlash;
+    model.ports = BuildPorts(ctx, model.def, slash_axis_packets);
     ReadFrameAttrs(ctx, model);
     for (Port& port : model.ports) {
       if (auto ring = model.rings.find(port.name); ring != model.rings.end()) {
         port.ring = ring->second;
+      }
+    }
+    if (model.name == top_ && model.target == SynthTarget::kXilinxSlash) {
+      for (const clang::ParmVarDecl* param : model.def->parameters()) {
+        if (!IsStreamInterface(ClassifyTapaType(param))) continue;
+        const auto* elem_arg = GetTemplateArg(param->getType(), 0);
+        if (elem_arg == nullptr ||
+            elem_arg->getKind() != clang::TemplateArgument::Type) {
+          continue;
+        }
+        const auto axis = AxisPacketType(ctx, elem_arg->getAsType());
+        if (!axis) continue;
+        if (axis->has_sideband_ids()) {
+          ReportCustomDiag(
+              ctx, clang::DiagnosticsEngine::Error, param->getLocation(),
+              "top-level tapa::axis stream parameter '%0' of task '%1' carries "
+              "non-zero TUSER/TID/TDEST widths; SLASH top-level "
+              "AXI4-Stream interfaces require WUser = WId = WDest = 0")
+              << param->getNameAsString() << model.name;
+        } else if (axis->data_width == 0 || axis->data_width % 8 != 0) {
+          ReportCustomDiag(
+              ctx, clang::DiagnosticsEngine::Error, param->getLocation(),
+              "top-level tapa::axis stream parameter '%0' of task '%1' must "
+              "have a non-zero byte-aligned payload width (got %2 bits)")
+              << param->getNameAsString() << model.name
+              << std::to_string(axis->data_width);
+        }
       }
     }
     if (model.target == SynthTarget::kAie) {
@@ -1306,6 +1337,9 @@ nlohmann::json ProgramBuilder::EmitJson() const {
     t[kFieldLevel] = LevelStr(model.level);
     t[kFieldSynth] = SynthStr(model.target);
     t[kFieldReadableName] = model.readable_name;
+    if (name == top_ && IsSelfStartingSlashTop(model)) {
+      t[kFieldSelfStarting] = true;
+    }
     t[kFieldPorts] = nlohmann::json::array();
     for (const Port& port : model.ports) {
       t[kFieldPorts].push_back(PortJson(port));

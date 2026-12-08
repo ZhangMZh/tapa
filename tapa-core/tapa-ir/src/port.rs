@@ -180,6 +180,12 @@ pub struct Port {
     /// AXIS port; see [`crate::Ring`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ring: Option<u32>,
+    /// Whether this stream port's element type is `tapa::axis<T, 0, 0, 0>`.
+    ///
+    /// When true, `width` records `T`'s `TDATA` payload width while `TKEEP`,
+    /// `TSTRB`, and `TLAST` map 1:1 onto the packet fields without end-of-transaction tokens.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub axis_packet: bool,
 }
 
 /// The PL movers of an AI Engine task's `async_mmap` port, by task name:
@@ -199,6 +205,21 @@ pub struct AieMovers {
 }
 
 impl Port {
+    /// Bit width of the aggregated stream payload before the 1-bit `eot` flag:
+    /// `width + 2 * ceil(width / 8) + 25` for `tapa::axis<T, 0, 0, 0>` packets,
+    /// and `width` otherwise.
+    #[must_use]
+    pub const fn stream_payload_width(&self) -> u32 {
+        if self.axis_packet {
+            let keep_width = self.width.div_ceil(8);
+            self.width
+                .saturating_add(keep_width.saturating_mul(2))
+                .saturating_add(25)
+        } else {
+            self.width
+        }
+    }
+
     /// Kernel argument names in declaration order, before synthesized RTL overrides.
     ///
     /// HLS single streams bind to `ap_fifo` names ending in `_s`; plural streams
@@ -318,8 +339,24 @@ mod tests {
         let port: Port = serde_json::from_str(json).expect("parse legacy port");
         assert_eq!(port.stream_depth, None);
         assert_eq!(port.mmap_addr_width, None);
+        assert!(!port.axis_packet);
+        assert_eq!(port.stream_payload_width(), 32);
         assert_eq!(port.cat, ArgCategory::Istream);
         assert_eq!(port.width, 32);
+    }
+
+    #[test]
+    fn axis_packet_field_round_trips_and_computes_wire_width() {
+        let json = r#"{"cat": "istream", "name": "in_s", "type": "tapa::axis<tapa::u<512>>", "width": 512, "axis_packet": true}"#;
+        let port: Port = serde_json::from_str(json).expect("parse axis_packet port");
+        assert!(port.axis_packet);
+        assert_eq!(port.width, 512);
+        assert_eq!(port.stream_payload_width(), 665);
+        let written = serde_json::to_string(&port).expect("serialize");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&written).expect("reparse"),
+            serde_json::from_str::<serde_json::Value>(json).expect("expected"),
+        );
     }
 
     /// A port serialized with `None` cosim fields must not grow the keys on

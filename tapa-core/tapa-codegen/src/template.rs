@@ -176,7 +176,7 @@ pub fn render_task_template(name: &str, task: &Task) -> String {
                 for (stream, peek) in
                     stream_names(&task_port.name, task_port.cat, task_port.chan_count)
                 {
-                    add_stream_ports(&mut ports, &stream, &peek, task_port.width);
+                    add_stream_ports(&mut ports, &stream, &peek, task_port.stream_payload_width());
                 }
             }
             ArgCategory::Iframes | ArgCategory::Oframes => add_frames_ports(
@@ -239,6 +239,13 @@ mod tests {
         assert!(template.contains("output wire [32:0] c_s_din"));
         assert!(template.contains("input wire [32:0] c_peek"));
         assert!(template.contains("input wire [63:0] n"));
+
+        let axis_task = self::task(&serde_json::json!([
+            {"cat": "istream", "name": "pkt_in", "type": "tapa::axis<tapa::u<512>>", "width": 512, "axis_packet": true}
+        ]));
+        let axis_tpl = render_task_template("AxisCustom", &axis_task);
+        assert!(axis_tpl.contains("input wire [665:0] pkt_in_s_dout"));
+        assert!(axis_tpl.contains("input wire [665:0] pkt_in_peek_dout"));
     }
 
     #[test]

@@ -34,6 +34,8 @@ pub use bindings::{FifoEndpoint, PortBinding};
 pub use clock::ClockPeriod;
 pub use connectivity::{
     DuplicateMemoryEndpoint, MemoryBank, MemoryBinding, MemoryBindings, MemoryEndpoint, MemoryKind,
+    P2pMboxDirection, P2pStreamBinding, P2P_MBOX_DATA_WIDTH, P2P_MBOX_DEFAULT_OUT_FIFO_DEPTH,
+    P2P_MBOX_TAG,
 };
 pub use error::ParseError;
 pub use floorplan::{

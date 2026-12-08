@@ -973,6 +973,59 @@ pub unsafe fn tapa_ir::connectivity::MemoryKind::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::connectivity::MemoryKind
 pub fn tapa_ir::connectivity::MemoryKind::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::connectivity::MemoryKind where T: for<'de> serde_core::de::Deserialize<'de>
+pub enum tapa_ir::connectivity::P2pMboxDirection
+pub tapa_ir::connectivity::P2pMboxDirection::AxisIn
+pub tapa_ir::connectivity::P2pMboxDirection::AxisOut
+impl core::clone::Clone for tapa_ir::connectivity::P2pMboxDirection
+pub fn tapa_ir::connectivity::P2pMboxDirection::clone(&self) -> tapa_ir::connectivity::P2pMboxDirection
+impl core::cmp::Eq for tapa_ir::connectivity::P2pMboxDirection
+impl core::cmp::Ord for tapa_ir::connectivity::P2pMboxDirection
+pub fn tapa_ir::connectivity::P2pMboxDirection::cmp(&self, &tapa_ir::connectivity::P2pMboxDirection) -> core::cmp::Ordering
+impl core::cmp::PartialEq for tapa_ir::connectivity::P2pMboxDirection
+pub fn tapa_ir::connectivity::P2pMboxDirection::eq(&self, &tapa_ir::connectivity::P2pMboxDirection) -> bool
+impl core::cmp::PartialOrd for tapa_ir::connectivity::P2pMboxDirection
+pub fn tapa_ir::connectivity::P2pMboxDirection::partial_cmp(&self, &tapa_ir::connectivity::P2pMboxDirection) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for tapa_ir::connectivity::P2pMboxDirection
+pub fn tapa_ir::connectivity::P2pMboxDirection::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for tapa_ir::connectivity::P2pMboxDirection
+pub fn tapa_ir::connectivity::P2pMboxDirection::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for tapa_ir::connectivity::P2pMboxDirection
+impl core::marker::StructuralPartialEq for tapa_ir::connectivity::P2pMboxDirection
+impl core::marker::Freeze for tapa_ir::connectivity::P2pMboxDirection
+impl core::marker::Send for tapa_ir::connectivity::P2pMboxDirection
+impl core::marker::Sync for tapa_ir::connectivity::P2pMboxDirection
+impl core::marker::Unpin for tapa_ir::connectivity::P2pMboxDirection
+impl core::marker::UnsafeUnpin for tapa_ir::connectivity::P2pMboxDirection
+impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::connectivity::P2pMboxDirection
+impl core::panic::unwind_safe::UnwindSafe for tapa_ir::connectivity::P2pMboxDirection
+impl<Q, K> equivalent::Comparable<K> for tapa_ir::connectivity::P2pMboxDirection where Q: core::cmp::Ord + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn tapa_ir::connectivity::P2pMboxDirection::compare(&self, &K) -> core::cmp::Ordering
+impl<Q, K> equivalent::Equivalent<K> for tapa_ir::connectivity::P2pMboxDirection where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn tapa_ir::connectivity::P2pMboxDirection::equivalent(&self, &K) -> bool
+impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::connectivity::P2pMboxDirection where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn tapa_ir::connectivity::P2pMboxDirection::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for tapa_ir::connectivity::P2pMboxDirection where U: core::convert::From<T>
+pub fn tapa_ir::connectivity::P2pMboxDirection::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_ir::connectivity::P2pMboxDirection where U: core::convert::Into<T>
+pub type tapa_ir::connectivity::P2pMboxDirection::Error = core::convert::Infallible
+pub fn tapa_ir::connectivity::P2pMboxDirection::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_ir::connectivity::P2pMboxDirection where U: core::convert::TryFrom<T>
+pub type tapa_ir::connectivity::P2pMboxDirection::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_ir::connectivity::P2pMboxDirection::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for tapa_ir::connectivity::P2pMboxDirection where T: core::clone::Clone
+pub type tapa_ir::connectivity::P2pMboxDirection::Owned = T
+pub fn tapa_ir::connectivity::P2pMboxDirection::clone_into(&self, &mut T)
+pub fn tapa_ir::connectivity::P2pMboxDirection::to_owned(&self) -> T
+impl<T> core::any::Any for tapa_ir::connectivity::P2pMboxDirection where T: 'static + ?core::marker::Sized
+pub fn tapa_ir::connectivity::P2pMboxDirection::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_ir::connectivity::P2pMboxDirection where T: ?core::marker::Sized
+pub fn tapa_ir::connectivity::P2pMboxDirection::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_ir::connectivity::P2pMboxDirection where T: ?core::marker::Sized
+pub fn tapa_ir::connectivity::P2pMboxDirection::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for tapa_ir::connectivity::P2pMboxDirection where T: core::clone::Clone
+pub unsafe fn tapa_ir::connectivity::P2pMboxDirection::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for tapa_ir::connectivity::P2pMboxDirection
+pub fn tapa_ir::connectivity::P2pMboxDirection::from(T) -> T
 pub struct tapa_ir::connectivity::DuplicateMemoryEndpoint
 pub tapa_ir::connectivity::DuplicateMemoryEndpoint::endpoint: tapa_ir::connectivity::MemoryEndpoint
 pub tapa_ir::connectivity::DuplicateMemoryEndpoint::new_bank: tapa_ir::connectivity::MemoryBank
@@ -1300,6 +1353,54 @@ pub unsafe fn tapa_ir::connectivity::MemoryEndpoint::clone_to_uninit(&self, *mut
 impl<T> core::convert::From<T> for tapa_ir::connectivity::MemoryEndpoint
 pub fn tapa_ir::connectivity::MemoryEndpoint::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::connectivity::MemoryEndpoint where T: for<'de> serde_core::de::Deserialize<'de>
+pub struct tapa_ir::connectivity::P2pStreamBinding
+pub tapa_ir::connectivity::P2pStreamBinding::direction: tapa_ir::connectivity::P2pMboxDirection
+pub tapa_ir::connectivity::P2pStreamBinding::fifo_depth: core::option::Option<u32>
+pub tapa_ir::connectivity::P2pStreamBinding::port: alloc::string::String
+impl core::clone::Clone for tapa_ir::connectivity::P2pStreamBinding
+pub fn tapa_ir::connectivity::P2pStreamBinding::clone(&self) -> tapa_ir::connectivity::P2pStreamBinding
+impl core::cmp::Eq for tapa_ir::connectivity::P2pStreamBinding
+impl core::cmp::PartialEq for tapa_ir::connectivity::P2pStreamBinding
+pub fn tapa_ir::connectivity::P2pStreamBinding::eq(&self, &tapa_ir::connectivity::P2pStreamBinding) -> bool
+impl core::fmt::Debug for tapa_ir::connectivity::P2pStreamBinding
+pub fn tapa_ir::connectivity::P2pStreamBinding::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for tapa_ir::connectivity::P2pStreamBinding
+impl core::marker::Freeze for tapa_ir::connectivity::P2pStreamBinding
+impl core::marker::Send for tapa_ir::connectivity::P2pStreamBinding
+impl core::marker::Sync for tapa_ir::connectivity::P2pStreamBinding
+impl core::marker::Unpin for tapa_ir::connectivity::P2pStreamBinding
+impl core::marker::UnsafeUnpin for tapa_ir::connectivity::P2pStreamBinding
+impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::connectivity::P2pStreamBinding
+impl core::panic::unwind_safe::UnwindSafe for tapa_ir::connectivity::P2pStreamBinding
+impl<Q, K> equivalent::Equivalent<K> for tapa_ir::connectivity::P2pStreamBinding where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn tapa_ir::connectivity::P2pStreamBinding::equivalent(&self, &K) -> bool
+impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::connectivity::P2pStreamBinding where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn tapa_ir::connectivity::P2pStreamBinding::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for tapa_ir::connectivity::P2pStreamBinding where U: core::convert::From<T>
+pub fn tapa_ir::connectivity::P2pStreamBinding::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_ir::connectivity::P2pStreamBinding where U: core::convert::Into<T>
+pub type tapa_ir::connectivity::P2pStreamBinding::Error = core::convert::Infallible
+pub fn tapa_ir::connectivity::P2pStreamBinding::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_ir::connectivity::P2pStreamBinding where U: core::convert::TryFrom<T>
+pub type tapa_ir::connectivity::P2pStreamBinding::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_ir::connectivity::P2pStreamBinding::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for tapa_ir::connectivity::P2pStreamBinding where T: core::clone::Clone
+pub type tapa_ir::connectivity::P2pStreamBinding::Owned = T
+pub fn tapa_ir::connectivity::P2pStreamBinding::clone_into(&self, &mut T)
+pub fn tapa_ir::connectivity::P2pStreamBinding::to_owned(&self) -> T
+impl<T> core::any::Any for tapa_ir::connectivity::P2pStreamBinding where T: 'static + ?core::marker::Sized
+pub fn tapa_ir::connectivity::P2pStreamBinding::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_ir::connectivity::P2pStreamBinding where T: ?core::marker::Sized
+pub fn tapa_ir::connectivity::P2pStreamBinding::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_ir::connectivity::P2pStreamBinding where T: ?core::marker::Sized
+pub fn tapa_ir::connectivity::P2pStreamBinding::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for tapa_ir::connectivity::P2pStreamBinding where T: core::clone::Clone
+pub unsafe fn tapa_ir::connectivity::P2pStreamBinding::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for tapa_ir::connectivity::P2pStreamBinding
+pub fn tapa_ir::connectivity::P2pStreamBinding::from(T) -> T
+pub const tapa_ir::connectivity::P2P_MBOX_DATA_WIDTH: u32
+pub const tapa_ir::connectivity::P2P_MBOX_DEFAULT_OUT_FIFO_DEPTH: u32
+pub const tapa_ir::connectivity::P2P_MBOX_TAG: &str
 pub mod tapa_ir::floorplan
 pub enum tapa_ir::floorplan::AxiChannel
 pub tapa_ir::floorplan::AxiChannel::ReadAddress
@@ -2679,6 +2780,7 @@ impl<T> serde_core::de::DeserializeOwned for tapa_ir::port::AieMovers where T: f
 pub struct tapa_ir::port::Port
 pub tapa_ir::port::Port::aie_movers: core::option::Option<tapa_ir::port::AieMovers>
 pub tapa_ir::port::Port::aie_plio: core::option::Option<u32>
+pub tapa_ir::port::Port::axis_packet: bool
 pub tapa_ir::port::Port::cat: tapa_ir::port::ArgCategory
 pub tapa_ir::port::Port::chan_count: core::option::Option<u32>
 pub tapa_ir::port::Port::chan_size: core::option::Option<u32>
@@ -2691,6 +2793,7 @@ pub tapa_ir::port::Port::stream_depth: core::option::Option<u32>
 pub tapa_ir::port::Port::width: u32
 impl tapa_ir::port::Port
 pub fn tapa_ir::port::Port::kernel_arg_names(&self, tapa_ir::target::Target) -> alloc::vec::Vec<alloc::string::String>
+pub const fn tapa_ir::port::Port::stream_payload_width(&self) -> u32
 impl core::clone::Clone for tapa_ir::port::Port
 pub fn tapa_ir::port::Port::clone(&self) -> tapa_ir::port::Port
 impl core::cmp::Eq for tapa_ir::port::Port
@@ -2969,11 +3072,13 @@ pub tapa_ir::task::Task::pl_kernel_defines: alloc::vec::Vec<alloc::string::Strin
 pub tapa_ir::task::Task::ports: alloc::vec::Vec<tapa_ir::port::Port>
 pub tapa_ir::task::Task::readable_name: alloc::string::String
 pub tapa_ir::task::Task::self_area: core::option::Option<tapa_ir::floorplan::Area>
+pub tapa_ir::task::Task::self_starting: bool
 pub tapa_ir::task::Task::srcs: alloc::vec::Vec<alloc::string::String>
 pub tapa_ir::task::Task::synth: tapa_ir::synth_target::SynthTarget
 pub tapa_ir::task::Task::tasks: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::vec::Vec<tapa_ir::instance::TaskInstance>>
 pub tapa_ir::task::Task::total_area: core::option::Option<tapa_ir::floorplan::Area>
 impl tapa_ir::task::Task
+pub fn tapa_ir::task::Task::has_s_axi_control(&self, tapa_ir::target::Target) -> bool
 pub fn tapa_ir::task::Task::port(&self, &str) -> core::option::Option<&tapa_ir::port::Port>
 impl core::clone::Clone for tapa_ir::task::Task
 pub fn tapa_ir::task::Task::clone(&self) -> tapa_ir::task::Task
@@ -3733,6 +3838,59 @@ pub unsafe fn tapa_ir::connectivity::MemoryKind::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::connectivity::MemoryKind
 pub fn tapa_ir::connectivity::MemoryKind::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::connectivity::MemoryKind where T: for<'de> serde_core::de::Deserialize<'de>
+pub enum tapa_ir::P2pMboxDirection
+pub tapa_ir::P2pMboxDirection::AxisIn
+pub tapa_ir::P2pMboxDirection::AxisOut
+impl core::clone::Clone for tapa_ir::connectivity::P2pMboxDirection
+pub fn tapa_ir::connectivity::P2pMboxDirection::clone(&self) -> tapa_ir::connectivity::P2pMboxDirection
+impl core::cmp::Eq for tapa_ir::connectivity::P2pMboxDirection
+impl core::cmp::Ord for tapa_ir::connectivity::P2pMboxDirection
+pub fn tapa_ir::connectivity::P2pMboxDirection::cmp(&self, &tapa_ir::connectivity::P2pMboxDirection) -> core::cmp::Ordering
+impl core::cmp::PartialEq for tapa_ir::connectivity::P2pMboxDirection
+pub fn tapa_ir::connectivity::P2pMboxDirection::eq(&self, &tapa_ir::connectivity::P2pMboxDirection) -> bool
+impl core::cmp::PartialOrd for tapa_ir::connectivity::P2pMboxDirection
+pub fn tapa_ir::connectivity::P2pMboxDirection::partial_cmp(&self, &tapa_ir::connectivity::P2pMboxDirection) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for tapa_ir::connectivity::P2pMboxDirection
+pub fn tapa_ir::connectivity::P2pMboxDirection::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for tapa_ir::connectivity::P2pMboxDirection
+pub fn tapa_ir::connectivity::P2pMboxDirection::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for tapa_ir::connectivity::P2pMboxDirection
+impl core::marker::StructuralPartialEq for tapa_ir::connectivity::P2pMboxDirection
+impl core::marker::Freeze for tapa_ir::connectivity::P2pMboxDirection
+impl core::marker::Send for tapa_ir::connectivity::P2pMboxDirection
+impl core::marker::Sync for tapa_ir::connectivity::P2pMboxDirection
+impl core::marker::Unpin for tapa_ir::connectivity::P2pMboxDirection
+impl core::marker::UnsafeUnpin for tapa_ir::connectivity::P2pMboxDirection
+impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::connectivity::P2pMboxDirection
+impl core::panic::unwind_safe::UnwindSafe for tapa_ir::connectivity::P2pMboxDirection
+impl<Q, K> equivalent::Comparable<K> for tapa_ir::connectivity::P2pMboxDirection where Q: core::cmp::Ord + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn tapa_ir::connectivity::P2pMboxDirection::compare(&self, &K) -> core::cmp::Ordering
+impl<Q, K> equivalent::Equivalent<K> for tapa_ir::connectivity::P2pMboxDirection where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn tapa_ir::connectivity::P2pMboxDirection::equivalent(&self, &K) -> bool
+impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::connectivity::P2pMboxDirection where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn tapa_ir::connectivity::P2pMboxDirection::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for tapa_ir::connectivity::P2pMboxDirection where U: core::convert::From<T>
+pub fn tapa_ir::connectivity::P2pMboxDirection::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_ir::connectivity::P2pMboxDirection where U: core::convert::Into<T>
+pub type tapa_ir::connectivity::P2pMboxDirection::Error = core::convert::Infallible
+pub fn tapa_ir::connectivity::P2pMboxDirection::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_ir::connectivity::P2pMboxDirection where U: core::convert::TryFrom<T>
+pub type tapa_ir::connectivity::P2pMboxDirection::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_ir::connectivity::P2pMboxDirection::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for tapa_ir::connectivity::P2pMboxDirection where T: core::clone::Clone
+pub type tapa_ir::connectivity::P2pMboxDirection::Owned = T
+pub fn tapa_ir::connectivity::P2pMboxDirection::clone_into(&self, &mut T)
+pub fn tapa_ir::connectivity::P2pMboxDirection::to_owned(&self) -> T
+impl<T> core::any::Any for tapa_ir::connectivity::P2pMboxDirection where T: 'static + ?core::marker::Sized
+pub fn tapa_ir::connectivity::P2pMboxDirection::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_ir::connectivity::P2pMboxDirection where T: ?core::marker::Sized
+pub fn tapa_ir::connectivity::P2pMboxDirection::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_ir::connectivity::P2pMboxDirection where T: ?core::marker::Sized
+pub fn tapa_ir::connectivity::P2pMboxDirection::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for tapa_ir::connectivity::P2pMboxDirection where T: core::clone::Clone
+pub unsafe fn tapa_ir::connectivity::P2pMboxDirection::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for tapa_ir::connectivity::P2pMboxDirection
+pub fn tapa_ir::connectivity::P2pMboxDirection::from(T) -> T
 pub enum tapa_ir::ParseError
 pub tapa_ir::ParseError::FrameChannel
 pub tapa_ir::ParseError::FrameChannel::problem: alloc::string::String
@@ -5928,6 +6086,51 @@ impl<T> core::clone::CloneToUninit for tapa_ir::memory::MemoryGeometry where T: 
 pub unsafe fn tapa_ir::memory::MemoryGeometry::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::memory::MemoryGeometry
 pub fn tapa_ir::memory::MemoryGeometry::from(T) -> T
+pub struct tapa_ir::P2pStreamBinding
+pub tapa_ir::P2pStreamBinding::direction: tapa_ir::connectivity::P2pMboxDirection
+pub tapa_ir::P2pStreamBinding::fifo_depth: core::option::Option<u32>
+pub tapa_ir::P2pStreamBinding::port: alloc::string::String
+impl core::clone::Clone for tapa_ir::connectivity::P2pStreamBinding
+pub fn tapa_ir::connectivity::P2pStreamBinding::clone(&self) -> tapa_ir::connectivity::P2pStreamBinding
+impl core::cmp::Eq for tapa_ir::connectivity::P2pStreamBinding
+impl core::cmp::PartialEq for tapa_ir::connectivity::P2pStreamBinding
+pub fn tapa_ir::connectivity::P2pStreamBinding::eq(&self, &tapa_ir::connectivity::P2pStreamBinding) -> bool
+impl core::fmt::Debug for tapa_ir::connectivity::P2pStreamBinding
+pub fn tapa_ir::connectivity::P2pStreamBinding::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for tapa_ir::connectivity::P2pStreamBinding
+impl core::marker::Freeze for tapa_ir::connectivity::P2pStreamBinding
+impl core::marker::Send for tapa_ir::connectivity::P2pStreamBinding
+impl core::marker::Sync for tapa_ir::connectivity::P2pStreamBinding
+impl core::marker::Unpin for tapa_ir::connectivity::P2pStreamBinding
+impl core::marker::UnsafeUnpin for tapa_ir::connectivity::P2pStreamBinding
+impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::connectivity::P2pStreamBinding
+impl core::panic::unwind_safe::UnwindSafe for tapa_ir::connectivity::P2pStreamBinding
+impl<Q, K> equivalent::Equivalent<K> for tapa_ir::connectivity::P2pStreamBinding where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn tapa_ir::connectivity::P2pStreamBinding::equivalent(&self, &K) -> bool
+impl<Q, K> hashbrown::Equivalent<K> for tapa_ir::connectivity::P2pStreamBinding where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn tapa_ir::connectivity::P2pStreamBinding::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for tapa_ir::connectivity::P2pStreamBinding where U: core::convert::From<T>
+pub fn tapa_ir::connectivity::P2pStreamBinding::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_ir::connectivity::P2pStreamBinding where U: core::convert::Into<T>
+pub type tapa_ir::connectivity::P2pStreamBinding::Error = core::convert::Infallible
+pub fn tapa_ir::connectivity::P2pStreamBinding::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_ir::connectivity::P2pStreamBinding where U: core::convert::TryFrom<T>
+pub type tapa_ir::connectivity::P2pStreamBinding::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_ir::connectivity::P2pStreamBinding::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for tapa_ir::connectivity::P2pStreamBinding where T: core::clone::Clone
+pub type tapa_ir::connectivity::P2pStreamBinding::Owned = T
+pub fn tapa_ir::connectivity::P2pStreamBinding::clone_into(&self, &mut T)
+pub fn tapa_ir::connectivity::P2pStreamBinding::to_owned(&self) -> T
+impl<T> core::any::Any for tapa_ir::connectivity::P2pStreamBinding where T: 'static + ?core::marker::Sized
+pub fn tapa_ir::connectivity::P2pStreamBinding::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_ir::connectivity::P2pStreamBinding where T: ?core::marker::Sized
+pub fn tapa_ir::connectivity::P2pStreamBinding::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_ir::connectivity::P2pStreamBinding where T: ?core::marker::Sized
+pub fn tapa_ir::connectivity::P2pStreamBinding::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for tapa_ir::connectivity::P2pStreamBinding where T: core::clone::Clone
+pub unsafe fn tapa_ir::connectivity::P2pStreamBinding::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for tapa_ir::connectivity::P2pStreamBinding
+pub fn tapa_ir::connectivity::P2pStreamBinding::from(T) -> T
 pub struct tapa_ir::PipelineRoute
 pub tapa_ir::PipelineRoute::channel: tapa_ir::floorplan::RoutedChannel
 pub tapa_ir::PipelineRoute::reg_regions: alloc::vec::Vec<alloc::string::String>
@@ -5982,6 +6185,7 @@ impl<T> serde_core::de::DeserializeOwned for tapa_ir::floorplan::PipelineRoute w
 pub struct tapa_ir::Port
 pub tapa_ir::Port::aie_movers: core::option::Option<tapa_ir::port::AieMovers>
 pub tapa_ir::Port::aie_plio: core::option::Option<u32>
+pub tapa_ir::Port::axis_packet: bool
 pub tapa_ir::Port::cat: tapa_ir::port::ArgCategory
 pub tapa_ir::Port::chan_count: core::option::Option<u32>
 pub tapa_ir::Port::chan_size: core::option::Option<u32>
@@ -5994,6 +6198,7 @@ pub tapa_ir::Port::stream_depth: core::option::Option<u32>
 pub tapa_ir::Port::width: u32
 impl tapa_ir::port::Port
 pub fn tapa_ir::port::Port::kernel_arg_names(&self, tapa_ir::target::Target) -> alloc::vec::Vec<alloc::string::String>
+pub const fn tapa_ir::port::Port::stream_payload_width(&self) -> u32
 impl core::clone::Clone for tapa_ir::port::Port
 pub fn tapa_ir::port::Port::clone(&self) -> tapa_ir::port::Port
 impl core::cmp::Eq for tapa_ir::port::Port
@@ -6181,11 +6386,13 @@ pub tapa_ir::Task::pl_kernel_defines: alloc::vec::Vec<alloc::string::String>
 pub tapa_ir::Task::ports: alloc::vec::Vec<tapa_ir::port::Port>
 pub tapa_ir::Task::readable_name: alloc::string::String
 pub tapa_ir::Task::self_area: core::option::Option<tapa_ir::floorplan::Area>
+pub tapa_ir::Task::self_starting: bool
 pub tapa_ir::Task::srcs: alloc::vec::Vec<alloc::string::String>
 pub tapa_ir::Task::synth: tapa_ir::synth_target::SynthTarget
 pub tapa_ir::Task::tasks: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::vec::Vec<tapa_ir::instance::TaskInstance>>
 pub tapa_ir::Task::total_area: core::option::Option<tapa_ir::floorplan::Area>
 impl tapa_ir::task::Task
+pub fn tapa_ir::task::Task::has_s_axi_control(&self, tapa_ir::target::Target) -> bool
 pub fn tapa_ir::task::Task::port(&self, &str) -> core::option::Option<&tapa_ir::port::Port>
 impl core::clone::Clone for tapa_ir::task::Task
 pub fn tapa_ir::task::Task::clone(&self) -> tapa_ir::task::Task
@@ -6457,6 +6664,9 @@ pub unsafe fn tapa_ir::work_state::WorkState::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::work_state::WorkState
 pub fn tapa_ir::work_state::WorkState::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::work_state::WorkState where T: for<'de> serde_core::de::Deserialize<'de>
+pub const tapa_ir::P2P_MBOX_DATA_WIDTH: u32
+pub const tapa_ir::P2P_MBOX_DEFAULT_OUT_FIFO_DEPTH: u32
+pub const tapa_ir::P2P_MBOX_TAG: &str
 pub const tapa_ir::SUPPORT_MODULES: &[&str]
 pub fn tapa_ir::async_mmap_bridge_instance_name(&str) -> alloc::string::String
 pub fn tapa_ir::axi_pipeline_instance_name(&tapa_ir::floorplan::AxiEndpoint, tapa_ir::floorplan::AxiChannel) -> alloc::string::String

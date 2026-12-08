@@ -25,6 +25,29 @@ pub enum CodegenError {
     )]
     FifoWidthUnresolved(String),
 
+    #[error(
+        "tapa::axis stream `{fifo}` expects child RTL port width {expected} bits, \
+         but attached child `{child}.{port}` declares {actual} bits"
+    )]
+    AxisPacketWidthMismatch {
+        fifo: String,
+        child: String,
+        port: String,
+        expected: u32,
+        actual: u32,
+    },
+
+    #[error(
+        "top task `{task}` control interface mismatch: IR expects s_axi_control={expected_s_axi}, \
+         but attached HLS RTL has s_axi_control={actual_s_axi} (ap_start port={has_ap_start})"
+    )]
+    ControlInterfaceMismatch {
+        task: String,
+        expected_s_axi: bool,
+        actual_s_axi: bool,
+        has_ap_start: bool,
+    },
+
     #[error("cannot build the frame channel `{fifo}`: {problem}")]
     FrameChannel { fifo: String, problem: String },
 

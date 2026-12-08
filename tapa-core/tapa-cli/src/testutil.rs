@@ -25,6 +25,7 @@ pub fn task(name: &str) -> Task {
         tasks: BTreeMap::new(),
         fifos: BTreeMap::new(),
         readable_name: String::new(),
+        self_starting: false,
         aie_location: Vec::new(),
         aie_stack_bytes: None,
         synth: SynthTarget::Hls,
@@ -50,6 +51,7 @@ pub fn port(name: &str, cat: ArgCategory, ctype: &str, width: u32) -> Port {
         mmap_addr_width: None,
         aie_movers: None,
         ring: None,
+        axis_packet: false,
     }
 }
 

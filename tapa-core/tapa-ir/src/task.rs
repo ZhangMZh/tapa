@@ -67,6 +67,11 @@ pub struct Task {
     /// template specialization). Required: `tapacc` emits it unconditionally
     /// for every task, equal to the task name for non-template tasks.
     pub readable_name: String,
+    /// Stamped by `tapacc` on a `xilinx-slash` top task when all external ports
+    /// are single-channel streams without rings and every child invocation uses
+    /// `tapa::detach` (`ap_ctrl_none`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub self_starting: bool,
     /// Per-task synthesis policy (`"hls"` / `"ignore"` / `"aie"`).
     pub synth: SynthTarget,
     /// AI Engine tile pins (`tapa analyze --aie-location`); empty otherwise.
@@ -111,6 +116,14 @@ pub struct Task {
 }
 
 impl Task {
+    /// Whether this task, as the top of `target`, exposes an `s_axi_control`
+    /// AXI-Lite slave (`ap_ctrl_hs`) rather than running self-starting
+    /// (`ap_ctrl_none`).
+    #[must_use]
+    pub fn has_s_axi_control(&self, target: crate::Target) -> bool {
+        !(target == crate::Target::XilinxSlash && self.self_starting)
+    }
+
     /// Resolve an instance's port name to its declaration, preferring an exact
     /// channel declaration over the base declaration of an array interface.
     #[must_use]

@@ -25,6 +25,9 @@ struct PortContext {
   bool is_top;
   // A top stream argument a device-memory ring carries (TaskModel::rings).
   bool ring = false;
+  // Whether `tapa::axis<T, 0, 0, 0>` maps 1:1 to TDATA/TKEEP/TSTRB/TLAST
+  // (`xilinx-slash` flow).
+  bool slash_axis_packets = false;
 };
 
 // A synthesis backend (vendor). The base class owns non-virtual routers that
@@ -50,16 +53,16 @@ class Backend {
 
   // The per-parameter form of the router above: every parameter's preamble,
   // blank-line separated (the lower-level body preamble / ignore shell).
-  void EmitPortPreambles(
-      const clang::FunctionDecl* func, TaskLevel level, bool is_top,
-      CodeSink& out,
-      const std::map<std::string, uint32_t>* rings = nullptr) const {
+  void EmitPortPreambles(const clang::FunctionDecl* func, TaskLevel level,
+                         bool is_top, CodeSink& out,
+                         const std::map<std::string, uint32_t>* rings = nullptr,
+                         bool slash_axis_packets = false) const {
     for (const clang::ParmVarDecl* param : func->parameters()) {
       const bool ring =
           rings != nullptr && rings->count(param->getNameAsString()) != 0;
-      EmitPortPreamble(
-          PortContext{param, ClassifyTapaType(param), level, is_top, ring},
-          out);
+      EmitPortPreamble(PortContext{param, ClassifyTapaType(param), level,
+                                   is_top, ring, slash_axis_packets},
+                       out);
       out.Line("");  // blank line between parameters
     }
   }

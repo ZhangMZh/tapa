@@ -14,7 +14,7 @@
 namespace tapa::cc {
 
 void EmitDummyStreamRW(const clang::ParmVarDecl* param, TapaKind kind,
-                       CodeSink& out, bool qdma) {
+                       CodeSink& out, bool qdma, bool slash_axis_packets) {
   const std::string name = param->getNameAsString();
 
   auto dummy_read = [&](const std::string& n) {
@@ -34,8 +34,9 @@ void EmitDummyStreamRW(const clang::ParmVarDecl* param, TapaKind kind,
     case TapaKind::kOStream: {
       std::string type = ElementTypeName(param);
       if (qdma) {
-        type =
-            "qdma_axis<" + std::to_string(AxisDataWidth(param)) + ", 0, 0, 0>";
+        type = "qdma_axis<" +
+               std::to_string(AxisDataWidth(param, slash_axis_packets)) +
+               ", 0, 0, 0>";
       }
       dummy_write(name, type);
       break;

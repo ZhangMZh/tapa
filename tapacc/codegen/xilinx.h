@@ -5,6 +5,11 @@
 
 namespace tapa::cc {
 
+// Whether a `xilinx-slash` upper top runs self-starting (`ap_ctrl_none`):
+// non-empty single-channel stream ports only, no rings, and every child
+// invocation detached (`step < 0`).
+bool IsSelfStartingSlashTop(const TaskModel& task);
+
 // The Xilinx backend, covering both Vitis HLS (`is_vitis = false`) and Vitis
 // (`is_vitis = true`) via one grouped class.
 class XilinxBackend final : public Backend {
