@@ -3,6 +3,7 @@
 mod api;
 mod ctrl;
 mod device;
+mod p2p;
 mod sim;
 mod vbin;
 mod zmq;

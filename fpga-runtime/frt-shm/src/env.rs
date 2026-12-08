@@ -24,6 +24,8 @@ pub const FRT_XOCL_BDF: &str = "FRT_XOCL_BDF";
 // VRT board selection and optional hardware/simulation loader overrides.
 pub const FRT_VRT_BDF: &str = "FRT_VRT_BDF";
 pub const FRT_VRTD_LIBRARY: &str = "FRT_VRTD_LIBRARY";
+pub const FRT_SLASH_LIBRARY: &str = "FRT_SLASH_LIBRARY";
+pub const FRT_SLASH_CTL_PATH: &str = "FRT_SLASH_CTL_PATH";
 pub const FRT_ZMQ_LIBRARY: &str = "FRT_ZMQ_LIBRARY";
 
 pub const TAPA_DPI_CONFIG: &str = "TAPA_DPI_CONFIG";

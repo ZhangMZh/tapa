@@ -145,7 +145,8 @@ pub(super) struct Vbin {
     pub(super) platform: Platform,
     pub(super) shell: ShellType,
     pub(super) clock_frequency_hz: u64,
-    pub(super) kernel: Kernel,
+    pub(super) boundary_clock_frequency_hz: Option<u64>,
+    pub(super) kernel: Option<Kernel>,
     pub(super) pdi_paths: Vec<PathBuf>,
     /// Path to the extracted `vpp_sim`, when present.
     pub(super) simulation_executable: Option<PathBuf>,
@@ -173,6 +174,7 @@ impl Vbin {
             platform: metadata.platform,
             shell: metadata.shell,
             clock_frequency_hz: metadata.clock_frequency_hz,
+            boundary_clock_frequency_hz: metadata.boundary_clock_frequency_hz,
             kernel: metadata.kernel,
             pdi_paths,
             simulation_executable: exactly_one(files.simulators, "vpp_sim")?,
@@ -308,7 +310,8 @@ struct Metadata {
     platform: Platform,
     shell: ShellType,
     clock_frequency_hz: u64,
-    kernel: Kernel,
+    boundary_clock_frequency_hz: Option<u64>,
+    kernel: Option<Kernel>,
 }
 
 #[derive(Deserialize)]
@@ -320,6 +323,8 @@ struct RawSystemMap {
     platform: String,
     #[serde(rename = "ClockFrequency")]
     clock_frequency: String,
+    #[serde(rename = "BoundaryClockFrequency", default)]
+    boundary_clock_frequency: String,
     #[serde(rename = "Kernel", default)]
     kernels: Vec<RawKernel>,
 }
@@ -385,13 +390,55 @@ fn parse_system_map(xml: &str) -> Result<Metadata> {
             "system_map.xml has a zero ClockFrequency".into(),
         ));
     }
-    if raw.kernels.len() != 1 {
+    let boundary_clock_frequency_hz = if raw.boundary_clock_frequency.trim().is_empty() {
+        None
+    } else {
+        let hz = parse_u64(&raw.boundary_clock_frequency, "BoundaryClockFrequency")?;
+        (hz != 0).then_some(hz)
+    };
+    if raw.kernels.len() > 1 {
         return Err(FrtError::Vrt(format!(
-            "system_map.xml contains {} kernels; a TAPA VBIN must contain exactly one",
+            "system_map.xml contains {} kernels; a TAPA VBIN may contain at most one",
             raw.kernels.len()
         )));
     }
-    let raw_kernel = raw.kernels.into_iter().next().expect("length checked");
+    let kernel = raw
+        .kernels
+        .into_iter()
+        .next()
+        .map(parse_kernel)
+        .transpose()?;
+    if kernel.is_none() && raw.shell != ShellType::Compute {
+        return Err(FrtError::Vrt(
+            "system_map.xml contains no <Kernel>; ap_ctrl_none VBINs are only supported on the compute shell"
+                .into(),
+        ));
+    }
+    let has_hbm = kernel.as_ref().is_some_and(|k| {
+        k.connections
+            .values()
+            .any(|target| matches!(target, MemoryTarget::Hbm(_) | MemoryTarget::HbmVnoc))
+    });
+    if platform == Platform::Hardware
+        && raw.shell == ShellType::Compute
+        && has_hbm
+        && boundary_clock_frequency_hz.is_none()
+    {
+        return Err(FrtError::Vrt(
+            "compute hardware VBIN with HBM connections is missing BoundaryClockFrequency in system_map.xml"
+                .into(),
+        ));
+    }
+    Ok(Metadata {
+        shell: raw.shell,
+        platform,
+        clock_frequency_hz,
+        boundary_clock_frequency_hz,
+        kernel,
+    })
+}
+
+fn parse_kernel(raw_kernel: RawKernel) -> Result<Kernel> {
     let name = raw_kernel.name.trim().to_owned();
     if name.is_empty() {
         return Err(FrtError::Vrt(
@@ -430,16 +477,11 @@ fn parse_system_map(xml: &str) -> Result<Metadata> {
             )));
         }
     }
-    Ok(Metadata {
-        shell: raw.shell,
-        platform,
-        clock_frequency_hz,
-        kernel: Kernel {
-            name,
-            base_address,
-            args,
-            connections,
-        },
+    Ok(Kernel {
+        name,
+        base_address,
+        args,
+        connections,
     })
 }
 
@@ -645,12 +687,13 @@ mod tests {
             let vbin = Vbin::open(&path).expect("open VBIN");
             assert_eq!(vbin.platform, Platform::Hardware);
             assert_eq!(vbin.clock_frequency_hz, 300_000_000);
-            assert_eq!(vbin.kernel.name, "VecAdd_0");
-            assert_eq!(vbin.kernel.base_address, 0x202_0000_0000);
-            assert_eq!(vbin.kernel.args.len(), 3);
-            assert_eq!(vbin.kernel.args[2].kind, ArgKind::Scalar);
-            assert_eq!(vbin.kernel.connections["m_axi_a"], MemoryTarget::Hbm(0));
-            assert_eq!(vbin.kernel.connections["m_axi_b"], MemoryTarget::Ddr);
+            let kernel = vbin.kernel.as_ref().expect("kernel");
+            assert_eq!(kernel.name, "VecAdd_0");
+            assert_eq!(kernel.base_address, 0x202_0000_0000);
+            assert_eq!(kernel.args.len(), 3);
+            assert_eq!(kernel.args[2].kind, ArgKind::Scalar);
+            assert_eq!(kernel.connections["m_axi_a"], MemoryTarget::Hbm(0));
+            assert_eq!(kernel.connections["m_axi_b"], MemoryTarget::Ddr);
             assert_eq!(vbin.pdi_paths.len(), 1);
             assert!(vbin.pdi_paths[0].is_file());
             assert!(vbin.simulation_executable.as_ref().expect("sim").is_file());
@@ -665,23 +708,36 @@ mod tests {
             .replace("idx=\"2\" name=\"n\"", "idx=\"0\" name=\"n\"")
             .replace("target=\"HBM0\"", "target=\"MEM\"");
         let metadata = parse_system_map(&xml).expect("parse metadata");
-        assert_eq!(metadata.kernel.args[0].name, "n");
-        assert_eq!(metadata.kernel.args[2].name, "a");
-        assert_eq!(
-            metadata.kernel.connections["m_axi_a"],
-            MemoryTarget::HbmVnoc
-        );
+        let kernel = metadata.kernel.as_ref().expect("kernel");
+        assert_eq!(kernel.args[0].name, "n");
+        assert_eq!(kernel.args[2].name, "a");
+        assert_eq!(kernel.connections["m_axi_a"], MemoryTarget::HbmVnoc);
     }
 
     #[test]
-    fn parser_rejects_multiple_kernels_and_bad_memory_targets() {
+    fn parser_accepts_controlless_pure_stream_vbin_and_rejects_multiple_kernels() {
+        let controlless = r#"<?xml version="1.0"?>
+<SystemMap>
+  <ShellType>compute</ShellType>
+  <Platform>Simulation</Platform>
+  <ClockFrequency>300000000</ClockFrequency>
+</SystemMap>"#;
+        let metadata = parse_system_map(controlless).expect("controlless ap_ctrl_none VBIN");
+        assert_eq!(metadata.shell, ShellType::Compute);
+        assert_eq!(metadata.platform, Platform::Simulation);
+        assert!(metadata.kernel.is_none());
+
+        let service_controlless = controlless.replace("compute", "service");
+        parse_system_map(&service_controlless)
+            .expect_err("service shell requires an ap_ctrl_hs <Kernel>");
+
         let second_kernel =
             "<Kernel><Name>other</Name><BaseAddress>0</BaseAddress><Range>0x1000</Range></Kernel>";
         let xml = VADD_MAP.replace("</SystemMap>", &format!("{second_kernel}</SystemMap>"));
         assert!(parse_system_map(&xml)
             .expect_err("two kernels")
             .to_string()
-            .contains("exactly one"));
+            .contains("at most one"));
         let xml = VADD_MAP.replace("target=\"HBM0\"", "target=\"HOST\"");
         assert!(parse_system_map(&xml)
             .expect_err("HOST is not a device allocation")
@@ -693,13 +749,57 @@ mod tests {
     fn parser_defaults_the_shell_and_accepts_multi_digit_ddr_banks() {
         let metadata = parse_system_map(VADD_MAP).expect("service is the default shell");
         assert_eq!(metadata.shell, ShellType::Service);
+        assert_eq!(metadata.boundary_clock_frequency_hz, None);
 
         let xml = VADD_MAP
             .replace("<Platform>", "<ShellType>compute</ShellType><Platform>")
+            .replace(
+                "</ClockFrequency>",
+                "</ClockFrequency><BoundaryClockFrequency>415000000</BoundaryClockFrequency>",
+            )
             .replace("target=\"DDR0\"", "target=\"DDR11\"");
-        let metadata = parse_system_map(&xml).expect("compute shell with DDR11");
+        let metadata = parse_system_map(&xml).expect("compute shell with DDR11 and boundary clock");
         assert_eq!(metadata.shell, ShellType::Compute);
-        assert_eq!(metadata.kernel.connections["m_axi_b"], MemoryTarget::Ddr);
+        assert_eq!(metadata.boundary_clock_frequency_hz, Some(415_000_000));
+        assert_eq!(
+            metadata.kernel.expect("kernel").connections["m_axi_b"],
+            MemoryTarget::Ddr
+        );
+
+        // Compute hardware VBIN with HBM must fail-close when BoundaryClockFrequency is missing,
+        // while DDR-only compute hardware VBINs may omit it.
+        let compute_hbm_no_boundary =
+            VADD_MAP.replace("<Platform>", "<ShellType>compute</ShellType><Platform>");
+        parse_system_map(&compute_hbm_no_boundary)
+            .expect_err("compute hardware VBIN with HBM0 requires BoundaryClockFrequency");
+        let compute_ddr_only =
+            compute_hbm_no_boundary.replace("target=\"HBM0\"", "target=\"DDR1\"");
+        assert_eq!(
+            parse_system_map(&compute_ddr_only)
+                .expect("DDR-only compute hardware VBIN has no HBM boundary clock")
+                .boundary_clock_frequency_hz,
+            None
+        );
+
+        let zero_boundary = VADD_MAP.replace(
+            "</ClockFrequency>",
+            "</ClockFrequency><BoundaryClockFrequency>0</BoundaryClockFrequency>",
+        );
+        assert_eq!(
+            parse_system_map(&zero_boundary)
+                .expect("zero boundary clock means unprogrammed")
+                .boundary_clock_frequency_hz,
+            None,
+        );
+
+        let bad_boundary = VADD_MAP.replace(
+            "</ClockFrequency>",
+            "</ClockFrequency><BoundaryClockFrequency>not-a-number</BoundaryClockFrequency>",
+        );
+        assert!(parse_system_map(&bad_boundary)
+            .expect_err("malformed BoundaryClockFrequency")
+            .to_string()
+            .contains("BoundaryClockFrequency"));
 
         let xml = VADD_MAP.replace("<Platform>", "<ShellType>bogus</ShellType><Platform>");
         assert!(parse_system_map(&xml)

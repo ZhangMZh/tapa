@@ -22,7 +22,8 @@ Each memory argument takes a
 argument of the top takes a `tapa::stream`, which XRT carries only for a
 stream that reaches a frame port ([Frames from and to the
 host](../concepts/streams.md#frames-from-and-to-the-host)) and VRT not at
-all. The path selects the backend:
+all (for SLASH Compute Shell `p2p_mbox` streams, use
+[`tapa::p2p_mailbox`](#tapap2p_mailbox)). The path selects the backend:
 
 | `bitstream` | Backend |
 |-------------|---------|
@@ -107,6 +108,103 @@ class executable {
 ```cpp
 tapa::task().invoke(MyKernel, tapa::executable("my_kernel.xo"), arg1, arg2);
 ```
+
+### `tapa::p2p_mailbox`
+
+Persistent host session for SLASH Compute Shell (`--target xilinx-slash
+--platform slash_v80_compute`) designs whose top-level 512-bit streams bind to
+`p2p_mbox`. Supports both hardware `.vbin` (via `libslash.so.1`) and simulation
+`.sim.vbin` (`tapa link --sim`). See
+[Alveo V80 with SLASH: P2P mailbox](../howto/v80.md#p2p-mailbox-on-the-compute-shell).
+
+```cpp
+struct p2p_options {
+  static constexpr size_t kDefaultRingBytes = 4ULL << 20;
+  static constexpr uint32_t kDefaultNumSlots = 4;
+
+  size_t ring_bytes = kDefaultRingBytes;  // 4 MiB default (0 also selects 4 MiB)
+  uint32_t num_slots = kDefaultNumSlots;  // 1, 2, or 4 URAM slots across 256 KiB
+};
+
+using p2p_status = P2pStatus;
+
+struct p2p_stream_tag {};
+inline constexpr p2p_stream_tag p2p{};
+
+inline constexpr uint64_t p2p_db_flag_emit_header = 1ULL << 0;
+inline constexpr uint64_t p2p_db_flag_write_consumed_seq = 1ULL << 1;
+inline constexpr uint64_t p2p_db_flag_loopback_bypass = 1ULL << 2;
+inline constexpr uint64_t p2p_db_flag_clear_err = 1ULL << 3;
+
+class p2p_mailbox {
+ public:
+  static p2p_mailbox open(const std::string& bitstream,
+                          p2p_options options = {});
+
+  template <typename Func, typename... Args>
+  static p2p_mailbox open(Func&& f, const std::string& bitstream,
+                          Args&&... args);
+
+  template <typename Func, typename... Args>
+  static p2p_mailbox open(p2p_options options, Func&& f,
+                          const std::string& bitstream, Args&&... args);
+
+  uint64_t submit(const void* tx_buf, uint32_t total_items,
+                  uint32_t tx_bytes_per_item, uint32_t rx_bytes_per_item,
+                  uint64_t dst_offset = 0, uint64_t flags = 0);
+  uint64_t submit_frame(const void* tx_buf, uint32_t total_items,
+                        uint32_t tx_bytes_per_item, uint32_t rx_bytes_per_item,
+                        uint64_t dst_offset = 0, uint64_t flags = 0);
+  void wait(uint64_t target_seq, uint64_t timeout_ns = 0);
+  void read_ring(uint64_t src_offset, void* dst_buf, size_t bytes);
+  void transact(const void* tx_buf, uint32_t total_items,
+                uint32_t tx_bytes_per_item, uint32_t rx_bytes_per_item,
+                void* rx_buf, uint64_t dst_offset = 0, uint64_t flags = 0,
+                uint64_t timeout_ns = 0);
+  void transact_frame(const void* tx_buf, uint32_t total_items,
+                      uint32_t tx_bytes_per_item, uint32_t rx_bytes_per_item,
+                      void* rx_buf, uint64_t dst_offset = 0,
+                      uint64_t flags = 0, uint64_t timeout_ns = 0);
+
+  p2p_status status();
+  size_t slot_bytes() const noexcept;
+  uint8_t* mbox_data() const noexcept;
+  size_t mbox_size() const noexcept;
+  uint8_t* ring_data() const noexcept;
+  size_t ring_size() const noexcept;
+};
+```
+
+- `open(bitstream, options)` opens a pure-stream (`ap_ctrl_none`) vbin.
+- `open(Top, bitstream, args...)` and `open(options, Top, bitstream, args...)`
+  bind a hybrid top task's `mmap` and scalar arguments, upload device buffers,
+  run one `ap_start` handshake to latch 64-bit buffer offsets into detached
+  tasks, and retain the underlying instance for the lifetime of the
+  `p2p_mailbox` object (skipping the BAR0 start handshake when all top
+  parameters are `tapa::p2p` streams). Pass `tapa::p2p` at each top-level
+  `p2p_mbox` stream parameter position.
+- `submit_frame(...)` and `transact_frame(...)` enforce
+  `total_items * tx_bytes_per_item <= slot_bytes()` so each call rings exactly
+  one 64-byte doorbell and emits a single `axis_out_tlast` on the final item.
+- `submit(...)` and `transact(...)` chunk payloads larger than `slot_bytes()`
+  across URAM slots (`axis_out_tlast` asserts at the end of every slot chunk)
+  and return the final sequence ID (`total_items > 0`, `tx_bytes_per_item > 0`,
+  and `tx_bytes_per_item`, `rx_bytes_per_item`, and `dst_offset` multiples of
+  64 bytes). Callers issuing concurrent unwaited `submit` calls must partition
+  `dst_offset` into non-overlapping ranges within `[0, ring_size() - 4096)`.
+- `wait(target_seq, timeout_ns)` polls `completed_seq >= target_seq`
+  (`timeout_ns == 0` uses the 60 s default timeout).
+- `read_ring(src_offset, dst_buf, bytes)` copies `bytes` out of the usable DMA
+  ring `[0, ring_size() - 4096)`, rejecting reads into the reserved 4 KiB
+  completion-flag tail.
+- `status()` reads the 64-byte telemetry block (`magic_version`,
+  `last_enqueued_seq`, `last_consumed_seq`, `last_completed_seq`,
+  `err_param_cnt`, `err_overflow_cnt`, `last_bresp_err_cnt`,
+  `pending_bresp_cnt`, `mm2s_cmd_cnt`, `s2mm_cmd_cnt`, `engine_busy_flags`,
+  `last_e2e_cycles`, `free_run_cycles`).
+- `mbox_data()` / `ring_data()` expose the write-combining BAR4 mailbox and
+  host DMA ring pointers on hardware (`nullptr` on `.sim.vbin`), and
+  `slot_bytes()` returns `256 KiB / num_slots`.
 
 ---
 
@@ -524,6 +622,14 @@ present exactly when their width is non-zero. The layout is compatible with
 `operator==` and `operator<<` are also provided.
 
 The vendor's `EnableSignals` bit field, which turns TKEEP/TSTRB/TLAST off individually, has no portable form. `ap_axiu<W, U, I, D>` always has them.
+
+On `--target xilinx-slash`, when `tapa::istream<tapa::axis<T>>&` or
+`tapa::ostream<tapa::axis<T>>&` appears on a top-level task with
+`WUser = WId = WDest = 0` and byte-aligned `widthof<T>()`, TAPA wires the
+external AXI4-Stream port's `TDATA`, `TKEEP`, `TSTRB`, and `TLAST` signals 1:1
+onto `.data`, `.keep`, `.strb`, and `.last` without converting `TLAST` into an
+out-of-band EoT sentinel token. On `xilinx-vitis` (`.xo`) and internal streams,
+`tapa::axis` uses standard TAPA stream framing.
 
 ### `tapa::wait()` / `tapa::wait(n)`
 

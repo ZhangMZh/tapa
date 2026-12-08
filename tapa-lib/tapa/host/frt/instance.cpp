@@ -168,6 +168,54 @@ int64_t Instance::ComputeTimeNanoSeconds() const {
   return frt_instance_compute_ns(impl_->handle);
 }
 
+void Instance::P2pOpen(size_t ring_bytes, uint32_t num_slots) {
+  CheckFfi(frt_instance_p2p_open(impl_->handle, ring_bytes, num_slots),
+           "p2p_open");
+}
+
+uint64_t Instance::P2pSubmit(const void* tx_buf, uint32_t total_items,
+                             uint32_t tx_bytes_per_item,
+                             uint32_t rx_bytes_per_item, uint64_t dst_offset,
+                             uint64_t flags, bool single_frame) {
+  uint64_t seq = 0;
+  CheckFfi(frt_instance_p2p_submit(
+               impl_->handle, reinterpret_cast<const uint8_t*>(tx_buf),
+               total_items, tx_bytes_per_item, rx_bytes_per_item, dst_offset,
+               flags, single_frame ? 1 : 0, &seq),
+           "p2p_submit");
+  return seq;
+}
+
+void Instance::P2pWait(uint64_t target_seq, uint64_t timeout_ns) {
+  CheckFfi(frt_instance_p2p_wait(impl_->handle, target_seq, timeout_ns),
+           "p2p_wait");
+}
+
+void Instance::P2pReadRing(uint64_t src_offset, void* dst_buf, size_t bytes) {
+  CheckFfi(
+      frt_instance_p2p_read_ring(impl_->handle, src_offset,
+                                 reinterpret_cast<uint8_t*>(dst_buf), bytes),
+      "p2p_read_ring");
+}
+
+P2pStatus Instance::P2pGetStatus() {
+  P2pStatus status{};
+  CheckFfi(frt_instance_p2p_status(impl_->handle, &status), "p2p_status");
+  return status;
+}
+
+void Instance::P2pGetMappings(uint8_t** mbox_ptr, size_t* mbox_len,
+                              uint8_t** ring_ptr, size_t* ring_len,
+                              uint32_t* slot_bytes) const {
+  uintptr_t mb_len = 0;
+  uintptr_t rg_len = 0;
+  CheckFfi(frt_instance_p2p_mappings(impl_->handle, mbox_ptr, &mb_len, ring_ptr,
+                                     &rg_len, slot_bytes),
+           "p2p_mappings");
+  *mbox_len = static_cast<size_t>(mb_len);
+  *ring_len = static_cast<size_t>(rg_len);
+}
+
 }  // namespace frt
 }  // namespace internal
 }  // namespace tapa

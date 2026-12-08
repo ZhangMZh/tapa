@@ -18,6 +18,7 @@
 #include "tapa/host/fixed.h"
 #include "tapa/host/logging.h"
 #include "tapa/host/mmap.h"
+#include "tapa/host/p2p_mailbox.h"
 #include "tapa/host/stream.h"
 #include "tapa/host/task.h"
 #include "tapa/host/util.h"

@@ -564,7 +564,8 @@ struct accessor<async_mmap<T>&, mmaps<T, S>&> {
     static mmaps<T, S> access(tag##mmaps<T, S> tag_ref arg) {                 \
       return arg.template slice<0, S>();                                      \
     }                                                                         \
-    static void access(frt::Instance& instance, int& idx,                     \
+    template <typename Instance>                                              \
+    static void access(Instance& instance, int& idx,                          \
                        tag##mmaps<T, S> tag_ref arg) {                        \
       for (uint64_t i = 0; i < S; ++i) {                                      \
         instance.SetBufferArg(idx++, arg[i].get(), arg[i].size() * sizeof(T), \

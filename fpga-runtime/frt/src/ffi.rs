@@ -1,4 +1,4 @@
-use crate::device::{BufferAccess, Device};
+use crate::device::{BufferAccess, Device, P2pStatus};
 use crate::env_bool;
 use crate::instance::{open, ExecutionMode, Simulator};
 use std::cell::RefCell;
@@ -544,6 +544,195 @@ pub extern "C" fn frt_instance_is_finished(handle: *mut std::ffi::c_void) -> c_i
 #[no_mangle]
 pub extern "C" fn frt_instance_compute_ns(handle: *mut std::ffi::c_void) -> u64 {
     with_handle_ref(handle.cast_const()).map_or(0, |h| h.device.compute_ns())
+}
+
+#[no_mangle]
+pub extern "C" fn frt_instance_p2p_open(
+    handle: *mut std::ffi::c_void,
+    ring_bytes: usize,
+    num_slots: u32,
+) -> c_int {
+    instance_method_call(handle, |device| {
+        device.p2p_open(crate::device::P2pConfig {
+            ring_bytes,
+            num_slots,
+        })
+    })
+}
+
+#[no_mangle]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "flat C ABI entry point mirroring slash_p2p_submit_chunks"
+)]
+pub extern "C" fn frt_instance_p2p_submit(
+    handle: *mut std::ffi::c_void,
+    tx_buf: *const u8,
+    total_items: u32,
+    tx_bytes_per_item: u32,
+    rx_bytes_per_item: u32,
+    dst_offset: u64,
+    flags: u64,
+    single_frame: c_int,
+    out_seq: *mut u64,
+) -> c_int {
+    clear_last_error();
+    let Some(tx_len) = usize::try_from(total_items)
+        .ok()
+        .and_then(|n| n.checked_mul(usize::try_from(tx_bytes_per_item).ok()?))
+    else {
+        set_last_error("p2p_mbox TX byte length overflow");
+        return -1;
+    };
+    if tx_buf.is_null() && tx_len != 0 {
+        set_last_error("tx_buf is null");
+        return -1;
+    }
+    if out_seq.is_null() {
+        set_last_error("out_seq is null");
+        return -1;
+    }
+    let tx = if tx_len == 0 {
+        &[][..]
+    } else {
+        // SAFETY: `tx_buf` is non-null and `tx_len > 0`; caller guarantees readability.
+        unsafe { std::slice::from_raw_parts(tx_buf, tx_len) }
+    };
+    let Some(h) = with_handle_mut(handle) else {
+        return -1;
+    };
+    let result = h.device.p2p().and_then(|p2p| {
+        p2p.p2p_submit(crate::device::P2pSubmit {
+            tx,
+            total_items,
+            tx_bytes_per_item,
+            rx_bytes_per_item,
+            dst_offset,
+            flags,
+            single_frame: single_frame != 0,
+        })
+    });
+    match result {
+        Ok(seq) => {
+            // SAFETY: `out_seq` was checked non-null above.
+            unsafe { *out_seq = seq };
+            0
+        }
+        Err(e) => {
+            set_last_error(e.to_string());
+            -1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn frt_instance_p2p_wait(
+    handle: *mut std::ffi::c_void,
+    target_seq: u64,
+    timeout_ns: u64,
+) -> c_int {
+    instance_method_call(handle, |device| {
+        device.p2p()?.p2p_wait(target_seq, timeout_ns)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn frt_instance_p2p_read_ring(
+    handle: *mut std::ffi::c_void,
+    src_offset: u64,
+    dst_buf: *mut u8,
+    bytes: usize,
+) -> c_int {
+    clear_last_error();
+    if dst_buf.is_null() && bytes != 0 {
+        set_last_error("dst_buf is null");
+        return -1;
+    }
+    let dst = if bytes == 0 {
+        &mut [][..]
+    } else {
+        // SAFETY: `dst_buf` is non-null and `bytes > 0`; caller guarantees writability.
+        unsafe { std::slice::from_raw_parts_mut(dst_buf, bytes) }
+    };
+    let Some(h) = with_handle_mut(handle) else {
+        return -1;
+    };
+    if let Err(e) = h
+        .device
+        .p2p()
+        .and_then(|p2p| p2p.p2p_read_ring(src_offset, dst))
+    {
+        set_last_error(e.to_string());
+        return -1;
+    }
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn frt_instance_p2p_status(
+    handle: *mut std::ffi::c_void,
+    out_status: *mut P2pStatus,
+) -> c_int {
+    clear_last_error();
+    if out_status.is_null() {
+        set_last_error("out_status is null");
+        return -1;
+    }
+    let Some(h) = with_handle_mut(handle) else {
+        return -1;
+    };
+    match h
+        .device
+        .p2p()
+        .and_then(super::device::P2pChannel::p2p_status)
+    {
+        Ok(status) => {
+            // SAFETY: `out_status` was checked non-null above.
+            unsafe { *out_status = status };
+            0
+        }
+        Err(e) => {
+            set_last_error(e.to_string());
+            -1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn frt_instance_p2p_mappings(
+    handle: *const std::ffi::c_void,
+    mbox_ptr: *mut *mut u8,
+    mbox_len: *mut usize,
+    ring_ptr: *mut *mut u8,
+    ring_len: *mut usize,
+    slot_bytes: *mut u32,
+) -> c_int {
+    clear_last_error();
+    let Some(h) = with_handle_ref(handle) else {
+        return -1;
+    };
+    let mappings = h.device.p2p_mappings();
+    if !mbox_ptr.is_null() {
+        // SAFETY: `mbox_ptr` is non-null and writable.
+        unsafe { *mbox_ptr = mappings.mbox_ptr };
+    }
+    if !mbox_len.is_null() {
+        // SAFETY: `mbox_len` is non-null and writable.
+        unsafe { *mbox_len = mappings.mbox_len };
+    }
+    if !ring_ptr.is_null() {
+        // SAFETY: `ring_ptr` is non-null and writable.
+        unsafe { *ring_ptr = mappings.ring_ptr };
+    }
+    if !ring_len.is_null() {
+        // SAFETY: `ring_len` is non-null and writable.
+        unsafe { *ring_len = mappings.ring_len };
+    }
+    if !slot_bytes.is_null() {
+        // SAFETY: `slot_bytes` is non-null and writable.
+        unsafe { *slot_bytes = mappings.slot_bytes };
+    }
+    0
 }
 
 #[cfg(test)]

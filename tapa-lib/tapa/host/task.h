@@ -38,7 +38,8 @@ extern "C" void kill_frt_sync_kernel(int);
 template <typename Param, typename Arg>
 struct accessor {
   static Param access(Arg&& arg) { return arg; }
-  static void access(frt::Instance& instance, int& idx, Arg&& arg) {
+  template <typename Instance>
+  static void access(Instance& instance, int& idx, Arg&& arg) {
     static_assert(!is_memory_param<std::decay_t<Param>>::value,
                   "a kernel's memory parameter takes a tapa::read_only_mmap, "
                   "write_only_mmap, read_write_mmap or placeholder_mmap of its "
@@ -51,7 +52,8 @@ struct accessor {
 template <typename T>
 struct accessor<T, seq> {
   static T access(seq&& arg) { return arg.pos++; }
-  static void access(frt::Instance& instance, int& idx, seq&& arg) {
+  template <typename Instance>
+  static void access(Instance& instance, int& idx, seq&& arg) {
     T val = static_cast<T>(arg.pos++);
     instance.SetScalarArg(idx++, &val, sizeof(val));
   }

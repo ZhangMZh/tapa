@@ -1,0 +1,75 @@
+"""Functional tests for SLASH Compute Shell p2p_mbox kernels and runtime."""
+
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel:test_rules.bzl", "tapa_v80_recipes")
+
+cc_binary(
+    name = "p2p-axis-host",
+    srcs = [
+        "p2p_axis.cpp",
+        "p2p_axis.h",
+        "p2p_axis_host.cpp",
+    ],
+    deps = [
+        "//tapa-lib:tapa-host",
+        "@gflags",
+    ],
+)
+
+cc_binary(
+    name = "p2p-hybrid-host",
+    srcs = [
+        "p2p_hybrid.cpp",
+        "p2p_hybrid.h",
+        "p2p_hybrid_host.cpp",
+    ],
+    deps = [
+        "//tapa-lib:tapa-host",
+        "@gflags",
+    ],
+)
+
+sh_test(
+    name = "p2p-axis-csim",
+    size = "small",
+    srcs = ["//bazel:sim_env.sh"],
+    args = ["$(rootpath :p2p-axis-host)"],
+    data = [":p2p-axis-host"],
+)
+
+sh_test(
+    name = "p2p-hybrid-csim",
+    size = "small",
+    srcs = ["//bazel:sim_env.sh"],
+    args = ["$(rootpath :p2p-hybrid-host)"],
+    data = [":p2p-hybrid-host"],
+)
+
+tapa_v80_recipes(
+    name = "p2p-axis-v80",
+    board_tests = {"default": []},
+    connectivity = "p2p_axis_v80.cfg",
+    host = ":p2p-axis-host",
+    host_args = [],
+    jobs = 4,
+    kernel_hdrs = ["p2p_axis.h"],
+    kernel_includes = ["."],
+    kernel_srcs = ["p2p_axis.cpp"],
+    platform_name = "slash_v80_compute",
+    top_name = "P2pAxisEcho",
+)
+
+tapa_v80_recipes(
+    name = "p2p-hybrid-v80",
+    board_tests = {"default": []},
+    connectivity = "p2p_hybrid_v80.cfg",
+    host = ":p2p-hybrid-host",
+    host_args = [],
+    jobs = 4,
+    kernel_hdrs = ["p2p_hybrid.h"],
+    kernel_includes = ["."],
+    kernel_srcs = ["p2p_hybrid.cpp"],
+    platform_name = "slash_v80_compute",
+    top_name = "P2pHybridLinear",
+)

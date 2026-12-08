@@ -1,8 +1,8 @@
-//! SLASH-dev libvrtd C ABI, loaded only for hardware VBINs.
+//! SLASH `libvrtd` C ABI, loaded only for hardware VBINs.
 //!
 //! No SLASH headers or libraries are needed to build FRT. The declarations
-//! below mirror `vrtd/vrtd.h`, `vrtd/wire.h`, and `slash/ctldev.h` from SLASH
-//! dev revision 230fc629. Both service and compute use this one ABI.
+//! below mirror `vrtd/vrtd.h`, `vrtd/wire.h`, and `slash/ctldev.h`. Both
+//! service and compute use this one ABI.
 //! The library is deliberately never unloaded: its function pointers remain
 //! valid for every device for the process lifetime.
 
@@ -12,7 +12,9 @@ use std::sync::OnceLock;
 use crate::dl::dl_sym;
 use crate::error::{FrtError, Result};
 
+pub(super) const VRTD_SOCKET: &str = "/run/vrtd.sock";
 pub(super) const CLOCK_REGION_USER: u32 = 1;
+pub(super) const CLOCK_REGION_BOUNDARY: u32 = 2;
 pub(super) const MM_CHANNEL_AUTO: c_int = 0;
 pub(super) const ALLOC_TYPE_DDR: u32 = 0;
 pub(super) const ALLOC_TYPE_HBM: u32 = 1;
@@ -21,7 +23,20 @@ pub(super) const ALLOC_DIR_BIDIRECTIONAL: u32 = 0;
 pub(super) const ALLOC_DIR_HOST_TO_DEVICE: u32 = 1;
 pub(super) const ALLOC_DIR_DEVICE_TO_HOST: u32 = 2;
 
-/// `struct slash_bar_file` from SLASH-dev's `slash/ctldev.h`.
+const DMA_BUF_SYNC_READ: u64 = 1;
+const DMA_BUF_SYNC_WRITE: u64 = 2;
+const DMA_BUF_SYNC_END: u64 = 1 << 2;
+pub(super) const DMA_BUF_SYNC_START_READ: u64 = DMA_BUF_SYNC_READ;
+pub(super) const DMA_BUF_SYNC_START_WRITE: u64 = DMA_BUF_SYNC_WRITE;
+pub(super) const DMA_BUF_SYNC_END_READ: u64 = DMA_BUF_SYNC_READ | DMA_BUF_SYNC_END;
+pub(super) const DMA_BUF_SYNC_END_WRITE: u64 = DMA_BUF_SYNC_WRITE | DMA_BUF_SYNC_END;
+
+/// `enum slash_transport::SLASH_TRANSPORT_SOCKET` in `slash/ctldev.h`.
+const SLASH_TRANSPORT_SOCKET: c_int = 1;
+/// Linux generic `_IOW('b', 0, struct dma_buf_sync { __u64 flags; })`.
+const DMA_BUF_IOCTL_SYNC: libc::c_ulong = 0x4008_6200;
+
+/// `struct slash_bar_file` in `slash/ctldev.h`.
 #[repr(C)]
 pub(super) struct BarFile {
     pub map: *mut c_void,
@@ -30,7 +45,40 @@ pub(super) struct BarFile {
     pub transport: c_int,
 }
 
-/// `struct vrtd_buffer` from SLASH-dev's `vrtd/vrtd.h`.
+impl BarFile {
+    /// Mirrors `slash_bar_file_sync` in `slash/ctldev.h`.
+    pub(super) fn sync(&self, flags: u64) -> Result<()> {
+        let rc = if self.transport == SLASH_TRANSPORT_SOCKET {
+            let how = if flags & DMA_BUF_SYNC_END != 0 {
+                libc::LOCK_UN
+            } else if flags & DMA_BUF_SYNC_WRITE != 0 {
+                libc::LOCK_EX
+            } else {
+                libc::LOCK_SH
+            };
+            loop {
+                // SAFETY: `self.fd` belongs to the live BAR mapping; `flock` borrows it.
+                let rc = unsafe { libc::flock(self.fd, how) };
+                if rc != -1 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                    break rc;
+                }
+            }
+        } else {
+            // SAFETY: `self.fd` is a live dma-buf fd; `flags` matches `struct dma_buf_sync`.
+            unsafe { libc::ioctl(self.fd, DMA_BUF_IOCTL_SYNC, &raw const flags) }
+        };
+        if rc == -1 {
+            Err(FrtError::Vrt(format!(
+                "BAR synchronization failed: {}",
+                std::io::Error::last_os_error()
+            )))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// `struct vrtd_buffer` in `vrtd/vrtd.h`.
 #[repr(C)]
 pub(super) struct VrtdBuffer {
     pub sock_fd: c_int,

@@ -27,6 +27,26 @@ enum class BufferAccess : int32_t {
   ReadWrite = 3,
 };
 
+/// 64-byte read-only telemetry snapshot at `p2p_mbox + 0x40040`.
+///
+/// Layout matches `struct slash_p2p_mbox_status` in `slash/uapi/slash_interface.h`
+/// byte-for-byte; `cbindgen` exports this struct directly into `c_api.h`.
+struct P2pStatus {
+  uint64_t magic_version;
+  uint64_t last_enqueued_seq;
+  uint64_t last_consumed_seq;
+  uint64_t last_completed_seq;
+  uint32_t err_param_cnt;
+  uint32_t err_overflow_cnt;
+  uint16_t last_bresp_err_cnt;
+  uint16_t pending_bresp_cnt;
+  uint8_t mm2s_cmd_cnt;
+  uint8_t s2mm_cmd_cnt;
+  uint16_t engine_busy_flags;
+  uint64_t last_e2e_cycles;
+  uint64_t free_run_cycles;
+};
+
 extern "C" {
 
 /// Return the error message recorded by the most recent failed `frt_*`
@@ -142,6 +162,34 @@ int frt_instance_is_finished(void *handle);
 /// The launched compute's duration; an invalid handle maps to 0 (the error
 /// is still recorded for `frt_last_error_message`).
 uint64_t frt_instance_compute_ns(void *handle);
+
+int frt_instance_p2p_open(void *handle, uintptr_t ring_bytes, uint32_t num_slots);
+
+int frt_instance_p2p_submit(void *handle,
+                            const uint8_t *tx_buf,
+                            uint32_t total_items,
+                            uint32_t tx_bytes_per_item,
+                            uint32_t rx_bytes_per_item,
+                            uint64_t dst_offset,
+                            uint64_t flags,
+                            int single_frame,
+                            uint64_t *out_seq);
+
+int frt_instance_p2p_wait(void *handle, uint64_t target_seq, uint64_t timeout_ns);
+
+int frt_instance_p2p_read_ring(void *handle,
+                               uint64_t src_offset,
+                               uint8_t *dst_buf,
+                               uintptr_t bytes);
+
+int frt_instance_p2p_status(void *handle, P2pStatus *out_status);
+
+int frt_instance_p2p_mappings(const void *handle,
+                              uint8_t **mbox_ptr,
+                              uintptr_t *mbox_len,
+                              uint8_t **ring_ptr,
+                              uintptr_t *ring_len,
+                              uint32_t *slot_bytes);
 
 void *frt_shmq_create(uint32_t depth, uint32_t width, char *out_path, uintptr_t out_path_len);
 

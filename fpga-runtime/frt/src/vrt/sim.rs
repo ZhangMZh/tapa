@@ -1,9 +1,12 @@
 //! RTL simulation of one SLASH VBIN through its `vpp_sim` process.
 
 use super::ctrl::ControlChannel;
-use super::vbin::{Kernel, MemoryTarget, Vbin};
+use super::p2p::{SimP2pIo, SimP2pMailbox};
+use super::vbin::{Kernel, MemoryTarget, ShellType, Vbin};
 use super::zmq::{FrameTransport, ZmqTransport};
-use crate::device::{BufferAccess, Device, ExecutionState};
+use crate::device::{
+    BufferAccess, Device, ExecutionState, P2pChannel, P2pConfig, P2pMappings, P2pStatus, P2pSubmit,
+};
 use crate::error::{FrtError, Result};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -170,6 +173,7 @@ pub struct SimDevice {
     // Own the archive and its TempDir until after the process and transport
     // have stopped; xsim.dir and the IPC endpoint live under this directory.
     vbin: Vbin,
+    p2p: Option<SimP2pMailbox>,
     allocators: AddressAllocators,
     scalars: BTreeMap<u32, Vec<u8>>,
     buffers: BTreeMap<u32, BufferBinding>,
@@ -280,6 +284,7 @@ impl SimDevice {
             transport,
             process,
             vbin,
+            p2p: None,
             allocators: AddressAllocators::new(),
             scalars: BTreeMap::new(),
             buffers: BTreeMap::new(),
@@ -287,6 +292,19 @@ impl SimDevice {
             session_active: false,
             compute_ns: 0,
         }
+    }
+
+    fn with_p2p<R>(
+        &mut self,
+        f: impl FnOnce(&mut SimP2pMailbox, &mut Self) -> Result<R>,
+    ) -> Result<R> {
+        let mut p2p = self
+            .p2p
+            .take()
+            .ok_or_else(|| FrtError::Vrt("P2P mailbox is not open".into()))?;
+        let result = f(&mut p2p, self);
+        self.p2p = Some(p2p);
+        result
     }
 
     fn request(&mut self, command: &Value, binary: Option<&[u8]>) -> Result<Vec<u8>> {
@@ -314,8 +332,12 @@ impl SimDevice {
     }
 
     fn register_address(&self, offset: u32) -> Result<u64> {
-        self.vbin
-            .kernel
+        let kernel = self.vbin.kernel.as_ref().ok_or_else(|| {
+            FrtError::Vrt(
+                "SLASH simulation kernel has no AXI-Lite control interface (`ap_ctrl_none`)".into(),
+            )
+        })?;
+        kernel
             .base_address
             .checked_add(u64::from(offset))
             .ok_or_else(|| FrtError::Vrt("simulation register address overflow".into()))
@@ -394,8 +416,8 @@ impl ControlChannel for SimDevice {
         &mut self.compute_ns
     }
 
-    fn kernel(&self) -> &Kernel {
-        &self.vbin.kernel
+    fn kernel(&self) -> Option<&Kernel> {
+        self.vbin.kernel.as_ref()
     }
 
     fn scalars(&self) -> &BTreeMap<u32, Vec<u8>> {
@@ -408,6 +430,16 @@ impl ControlChannel for SimDevice {
 
     fn buffer_address(&self, index: u32) -> Option<u64> {
         self.buffers.get(&index).map(|binding| binding.address)
+    }
+}
+
+impl SimP2pIo for SimDevice {
+    fn p2p_populate(&mut self, address: u64, data: &[u8]) -> Result<()> {
+        self.populate(address, data)
+    }
+
+    fn p2p_fetch(&mut self, address: u64, size: usize) -> Result<Vec<u8>> {
+        self.fetch_buffer(address, size)
     }
 }
 
@@ -431,7 +463,9 @@ impl Device for SimDevice {
     ) -> Result<()> {
         self.execution_state
             .ensure_not_running("change an argument", "SLASH simulation kernel")?;
-        let (target, size) = self.vbin.kernel.validate_buffer_arg(index, ptr, bytes)?;
+        let (target, size) = self
+            .require_kernel()?
+            .validate_buffer_arg(index, ptr, bytes)?;
         let address = self.allocators.allocate(target, size)?;
         self.buffers.insert(
             index,
@@ -522,6 +556,51 @@ impl Device for SimDevice {
 
     fn compute_ns(&self) -> u64 {
         self.compute_ns
+    }
+
+    fn p2p_open(&mut self, config: P2pConfig) -> Result<()> {
+        if self.vbin.shell != ShellType::Compute {
+            return Err(FrtError::Vrt(
+                "P2P mailbox requires a `slash_v80_compute` VBIN".into(),
+            ));
+        }
+        if self.p2p.is_some() {
+            return Err(FrtError::Vrt("P2P mailbox is already open".into()));
+        }
+        let p2p = SimP2pMailbox::open(self, config)?;
+        self.p2p = Some(p2p);
+        Ok(())
+    }
+
+    fn p2p(&mut self) -> Result<&mut dyn P2pChannel> {
+        if self.p2p.is_none() {
+            return Err(FrtError::Vrt("P2P mailbox is not open".into()));
+        }
+        Ok(self)
+    }
+
+    fn p2p_mappings(&self) -> P2pMappings {
+        self.p2p
+            .as_ref()
+            .map_or_else(P2pMappings::default, SimP2pMailbox::mappings)
+    }
+}
+
+impl P2pChannel for SimDevice {
+    fn p2p_submit(&mut self, req: P2pSubmit<'_>) -> Result<u64> {
+        self.with_p2p(|p2p, io| p2p.submit(io, req))
+    }
+
+    fn p2p_wait(&mut self, target_seq: u64, timeout_ns: u64) -> Result<()> {
+        self.with_p2p(|p2p, io| p2p.wait(io, target_seq, timeout_ns))
+    }
+
+    fn p2p_read_ring(&mut self, src_offset: u64, dst: &mut [u8]) -> Result<()> {
+        self.with_p2p(|p2p, io| p2p.read_ring(io, src_offset, dst))
+    }
+
+    fn p2p_status(&mut self) -> Result<P2pStatus> {
+        self.with_p2p(|_, io| SimP2pMailbox::status(io))
     }
 }
 

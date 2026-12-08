@@ -384,7 +384,8 @@ def tapa_v80_recipes(
         kernel_includes = [],
         extra_test_data = [],
         jobs = 1,
-        other_hls_configs = ""):
+        other_hls_configs = "",
+        platform_name = "slash_v80_service"):
     """Declare the manual V80 package, simulation, link, and board recipes.
 
     `<name>-zip` compiles for SLASH at 3.33 ns; `<name>-zipsim` runs TAPA fast
@@ -406,6 +407,7 @@ def tapa_v80_recipes(
         extra_test_data: Runtime data shared by every simulation/board test.
         jobs: Parallel HLS and SLASH linker jobs.
         other_hls_configs: Extra Tcl appended to every HLS script.
+        platform_name: Built-in SLASH platform name (`slash_v80_service` or `slash_v80_compute`).
     """
     package = ":%s-zip" % name
     sim_vbin = ":%s-sim-vbin" % name
@@ -418,7 +420,7 @@ def tapa_v80_recipes(
         hdrs = kernel_hdrs,
         include = kernel_includes,
         target = "xilinx-slash",
-        platform_name = "slash_v80_service",
+        platform_name = platform_name,
         clock_period = DEFAULT_CLOCK_PERIOD,
         jobs = jobs,
         other_hls_configs = other_hls_configs,

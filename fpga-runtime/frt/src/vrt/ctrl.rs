@@ -40,11 +40,20 @@ pub(super) trait ControlChannel {
     fn ctrl_read(&mut self, offset: u32) -> Result<u32>;
     fn execution_state(&mut self) -> &mut ExecutionState;
     fn compute_ns(&mut self) -> &mut u64;
-    fn kernel(&self) -> &Kernel;
+    fn kernel(&self) -> Option<&Kernel>;
     fn scalars(&self) -> &BTreeMap<u32, Vec<u8>>;
     fn scalars_mut(&mut self) -> &mut BTreeMap<u32, Vec<u8>>;
     /// The device-visible address bound to buffer argument `index`, if bound.
     fn buffer_address(&self, index: u32) -> Option<u64>;
+
+    fn require_kernel(&self) -> Result<&Kernel> {
+        self.kernel().ok_or_else(|| {
+            FrtError::Vrt(format!(
+                "{} has no AXI-Lite control interface (`ap_ctrl_none`)",
+                Self::LABEL
+            ))
+        })
+    }
 
     /// A control write for one register image, word by word.
     fn write_value(&mut self, arg: &Arg, value: &[u8]) -> Result<()> {
@@ -58,7 +67,7 @@ pub(super) trait ControlChannel {
     fn set_scalar(&mut self, index: u32, value: &[u8]) -> Result<()> {
         self.execution_state()
             .ensure_not_running("change an argument", Self::LABEL)?;
-        self.kernel().validate_scalar_arg(index, value)?;
+        self.require_kernel()?.validate_scalar_arg(index, value)?;
         self.scalars_mut().insert(index, value.to_vec());
         Ok(())
     }
@@ -67,7 +76,8 @@ pub(super) trait ControlChannel {
     fn start(&mut self) -> Result<()> {
         self.execution_state()
             .ensure_not_running("start the kernel again", Self::LABEL)?;
-        for arg in self.kernel().args.clone() {
+        let kernel = self.require_kernel()?.clone();
+        for arg in kernel.args {
             if !arg.writable {
                 continue;
             }

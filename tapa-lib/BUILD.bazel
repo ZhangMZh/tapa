@@ -49,6 +49,7 @@ _PUBLIC_HEADERS = [
     "tapa/host/frt/types.h",
     "tapa/host/logging.h",
     "tapa/host/mmap.h",
+    "tapa/host/p2p_mailbox.h",
     "tapa/host/stream.h",
     "tapa/host/tapa.h",
     "tapa/host/task.h",

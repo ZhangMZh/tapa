@@ -99,6 +99,16 @@ class Instance {
 
   int64_t ComputeTimeNanoSeconds() const;
 
+  void P2pOpen(size_t ring_bytes, uint32_t num_slots);
+  uint64_t P2pSubmit(const void* tx_buf, uint32_t total_items,
+                     uint32_t tx_bytes_per_item, uint32_t rx_bytes_per_item,
+                     uint64_t dst_offset, uint64_t flags, bool single_frame);
+  void P2pWait(uint64_t target_seq, uint64_t timeout_ns);
+  void P2pReadRing(uint64_t src_offset, void* dst_buf, size_t bytes);
+  P2pStatus P2pGetStatus();
+  void P2pGetMappings(uint8_t** mbox_ptr, size_t* mbox_len, uint8_t** ring_ptr,
+                      size_t* ring_len, uint32_t* slot_bytes) const;
+
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;

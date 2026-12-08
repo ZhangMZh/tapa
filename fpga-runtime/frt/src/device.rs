@@ -82,6 +82,94 @@ pub enum AieSimulation {
     Replay,
 }
 
+/// 64-byte read-only telemetry snapshot at `p2p_mbox + 0x40040`.
+///
+/// Layout matches `struct slash_p2p_mbox_status` in `slash/uapi/slash_interface.h`
+/// byte-for-byte; `cbindgen` exports this struct directly into `c_api.h`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct P2pStatus {
+    pub magic_version: u64,
+    pub last_enqueued_seq: u64,
+    pub last_consumed_seq: u64,
+    pub last_completed_seq: u64,
+    pub err_param_cnt: u32,
+    pub err_overflow_cnt: u32,
+    pub last_bresp_err_cnt: u16,
+    pub pending_bresp_cnt: u16,
+    pub mm2s_cmd_cnt: u8,
+    pub s2mm_cmd_cnt: u8,
+    pub engine_busy_flags: u16,
+    pub last_e2e_cycles: u64,
+    pub free_run_cycles: u64,
+}
+
+/// Configuration for opening a SLASH Compute Shell `p2p_mbox` session.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct P2pConfig {
+    /// Host DMA Ring size in bytes (`0` selects the 4 MiB default).
+    pub ring_bytes: usize,
+    /// Number of URAM pipeline slots across the 256 KiB mailbox (`0` selects 4).
+    pub num_slots: u32,
+}
+
+/// Direct userspace mappings and slot capacity of an open `p2p_mbox` session.
+///
+/// `mbox_ptr` and `ring_ptr` are non-null on real hardware for zero-copy
+/// CPU/CUDA/HIP GPU P2P, and null in `.sim.vbin` simulation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct P2pMappings {
+    pub mbox_ptr: *mut u8,
+    pub mbox_len: usize,
+    pub ring_ptr: *mut u8,
+    pub ring_len: usize,
+    pub slot_bytes: u32,
+}
+
+impl Default for P2pMappings {
+    fn default() -> Self {
+        Self {
+            mbox_ptr: std::ptr::null_mut(),
+            mbox_len: 0,
+            ring_ptr: std::ptr::null_mut(),
+            ring_len: 0,
+            slot_bytes: 0,
+        }
+    }
+}
+
+/// Parameters for one `p2p_mbox` submission.
+#[derive(Clone, Copy, Debug)]
+pub struct P2pSubmit<'a> {
+    pub tx: &'a [u8],
+    pub total_items: u32,
+    pub tx_bytes_per_item: u32,
+    pub rx_bytes_per_item: u32,
+    pub dst_offset: u64,
+    pub flags: u64,
+    /// When `true`, rejects batches whose `total_items * tx_bytes_per_item`
+    /// exceeds a single URAM slot, guaranteeing one Doorbell and one
+    /// `axis_out_tlast` assertion.
+    pub single_frame: bool,
+}
+
+/// Active SLASH Compute Shell `p2p_mbox` session on a [`Device`].
+pub trait P2pChannel {
+    /// Submit `req` over `p2p_mbox`, returning the final sequence ID.
+    fn p2p_submit(&mut self, req: P2pSubmit<'_>) -> Result<u64>;
+
+    /// Wait until `completed_seq >= target_seq` (`timeout_ns == 0` uses the
+    /// default 60 s bounded timeout).
+    fn p2p_wait(&mut self, target_seq: u64, timeout_ns: u64) -> Result<()>;
+
+    /// Copy `dst.len()` bytes out of the Host DMA Ring data region starting at
+    /// `src_offset`.
+    fn p2p_read_ring(&mut self, src_offset: u64, dst: &mut [u8]) -> Result<()>;
+
+    /// Read the 64-byte `p2p_mbox` diagnostic status snapshot at `+0x40040`.
+    fn p2p_status(&mut self) -> Result<P2pStatus>;
+}
+
 pub trait Device: Send {
     /// The stream arguments the host binds, in argument order. A backend
     /// without host streams has none.
@@ -127,6 +215,26 @@ pub trait Device: Send {
     /// a clean drop and a [`Self::kill`].
     fn is_finished(&mut self) -> Result<bool>;
     fn compute_ns(&self) -> u64;
+
+    /// Open the SLASH `p2p_mbox` channel on this device.
+    fn p2p_open(&mut self, _config: P2pConfig) -> Result<()> {
+        Err(crate::error::FrtError::Vrt(
+            "P2P mailbox is only supported on SLASH VBIN backends".into(),
+        ))
+    }
+
+    /// Borrow the active [`P2pChannel`] session opened by [`Self::p2p_open`].
+    fn p2p(&mut self) -> Result<&mut dyn P2pChannel> {
+        Err(crate::error::FrtError::Vrt(
+            "P2P mailbox is not open on this device".into(),
+        ))
+    }
+
+    /// Query userspace mappings and URAM slot capacity of the open `p2p_mbox`
+    /// session (`P2pMappings::default()` when closed or unsupported).
+    fn p2p_mappings(&self) -> P2pMappings {
+        P2pMappings::default()
+    }
 }
 
 #[cfg(test)]
@@ -157,5 +265,14 @@ mod tests {
         assert!(BufferAccess::ReadWrite.stores_to_host());
         assert!(!BufferAccess::PlaceHolder.loads_from_host());
         assert!(!BufferAccess::PlaceHolder.stores_to_host());
+    }
+
+    #[test]
+    fn p2p_status_matches_64_byte_uapi_layout() {
+        assert_eq!(
+            std::mem::size_of::<super::P2pStatus>(),
+            64,
+            "P2pStatus must match 64-byte uapi layout"
+        );
     }
 }
