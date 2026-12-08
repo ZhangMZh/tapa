@@ -6,8 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use tapa_ir::port::ArgCategory;
 use tapa_ir::Arg;
 use tapa_protocol::{
-    frame_signals, stream_peek_port_name, stream_port_name, HANDSHAKE_CLK, HANDSHAKE_RST_N,
-    ISTREAM_SUFFIXES, M_AXI_PREFIX, OSTREAM_SUFFIXES,
+    frame_signals, m_axi_compact_ports, stream_peek_port_name, stream_port_name, AxiDirections,
+    PortDir, AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK, HANDSHAKE_RST_N, ISTREAM_SUFFIXES,
+    M_AXI_PREFIX, OSTREAM_SUFFIXES,
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, PortArg};
 use tapa_rtl::module::sanitize_array_name;
@@ -17,12 +18,22 @@ use crate::instance_signals::InstanceSignals;
 use crate::passes::frames::frame_wire;
 use crate::passes::{async_mmap, child_memory_interface, child_offset_wire};
 
+/// Resolved parent connection metadata for one child memory interface.
+#[derive(Debug)]
+pub struct ChildMmapRoute {
+    pub parent_arg: String,
+    pub binding: ChildMmapBinding,
+    pub directions: AxiDirections,
+    pub data_width: u32,
+    pub child_id_width: u32,
+}
+
 /// Per-instance routing for child mmap arguments, by child port and channel
 /// of an upper child's hmap port (`rtl_state::child_memory_channels`), each
 /// with the parent argument it binds; absent entries are direct.
 #[derive(Debug, Default)]
 pub struct ChildMmapBindings {
-    bindings: BTreeMap<(String, Option<u32>), (String, ChildMmapBinding)>,
+    bindings: BTreeMap<(String, Option<u32>), ChildMmapRoute>,
 }
 
 /// How one child mmap argument reaches the parent AXI wires.
@@ -41,20 +52,18 @@ pub enum ChildMmapBinding {
 }
 
 impl ChildMmapBindings {
-    pub fn insert(
-        &mut self,
-        port: String,
-        channel: Option<u32>,
-        arg_name: String,
-        binding: ChildMmapBinding,
-    ) {
-        self.bindings.insert((port, channel), (arg_name, binding));
+    pub fn insert(&mut self, port: String, channel: Option<u32>, route: ChildMmapRoute) {
+        self.bindings.insert((port, channel), route);
     }
 
     pub fn get(&self, port: &str, channel: Option<u32>) -> &ChildMmapBinding {
         self.bindings
             .get(&(port.to_owned(), channel))
-            .map_or(&ChildMmapBinding::Direct, |(_, binding)| binding)
+            .map_or(&ChildMmapBinding::Direct, |route| &route.binding)
+    }
+
+    pub fn route(&self, port: &str, channel: Option<u32>) -> Option<&ChildMmapRoute> {
+        self.bindings.get(&(port.to_owned(), channel))
     }
 
     /// The channels the child port `port` reaches memory through: `None`
@@ -73,11 +82,10 @@ impl ChildMmapBindings {
         }
     }
 
-    /// Every binding, with the parent argument it routes.
-    pub fn iter(&self) -> impl Iterator<Item = (&str, &ChildMmapBinding)> {
-        self.bindings
-            .values()
-            .map(|(arg, binding)| (arg.as_str(), binding))
+    /// Every route entry, carrying its parent argument, binding, and enabled
+    /// AXI directions.
+    pub fn routes(&self) -> impl Iterator<Item = &ChildMmapRoute> {
+        self.bindings.values()
     }
 }
 
@@ -244,12 +252,15 @@ pub(super) fn build_child_instance_with_reset(
                 // else straight to the parent's M-AXI signals.
                 for channel in mmap_bindings.channels(child_port) {
                     let binding = mmap_bindings.get(child_port, channel);
+                    let route = mmap_bindings.route(child_port, channel);
+                    let iface = child_memory_interface(child_port, channel);
                     add_direct_mmap_portargs(
                         &mut port_args,
-                        &child_memory_interface(child_port, channel),
+                        &iface,
                         &child_offset_wire(instance_name, child_port, channel),
                         &binding.wire_prefix(parent),
                         binding.id_widths(),
+                        route,
                         None,
                         child_rtl,
                     );
@@ -262,6 +273,7 @@ pub(super) fn build_child_instance_with_reset(
                 // If crossbar exists (slave index present), bind to downstream wires
                 // Otherwise bind directly to upstream parent m_axi signals
                 let binding = mmap_bindings.get(child_port, None);
+                let route = mmap_bindings.route(child_port, None);
                 let m_axi_wire_prefix = binding.wire_prefix(parent);
                 match child_rtl {
                     Some(module) if async_mmap::has_direct_m_axi_ports(module, child_port) => {
@@ -276,6 +288,7 @@ pub(super) fn build_child_instance_with_reset(
                             &offset_sig,
                             &m_axi_wire_prefix,
                             binding.id_widths(),
+                            route,
                             (!has_offset).then_some(module),
                             child_rtl,
                         );
@@ -329,12 +342,17 @@ fn direct_mmap_offset_port(child_rtl: Option<&VerilogModule>, child_port: &str) 
     conventional
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "direct M-AXI binding takes both the parent route shape and optional child RTL filters"
+)]
 fn add_direct_mmap_portargs(
     port_args: &mut Vec<PortArg>,
     child_port: &str,
     offset_sig: &str,
     m_axi_wire_prefix: &str,
     id_widths: Option<(u32, u32)>,
+    route: Option<&ChildMmapRoute>,
     child_rtl_filter: Option<&VerilogModule>,
     child_rtl: Option<&VerilogModule>,
 ) {
@@ -342,14 +360,41 @@ fn add_direct_mmap_portargs(
     if child_rtl_filter.is_none_or(|module| module.find_port(&offset_port).is_some()) {
         port_args.push(PortArg::new(offset_port, Expr::ident(offset_sig)));
     }
-    for suffix in tapa_protocol::m_axi_compact_suffixes() {
+    let directions = route.map_or_else(
+        || {
+            crate::state::mmap::rtl_compact_m_axi_directions(
+                child_rtl,
+                &format!("m_axi_{}", sanitize_array_name(child_port)),
+                false,
+            )
+        },
+        |r| r.directions.non_empty(),
+    );
+    let data_width = route.map_or(32, |r| r.data_width);
+    let child_id_width = route.map_or(AXI_ID_WIDTH, |r| r.child_id_width);
+
+    for entry in m_axi_compact_ports() {
+        let suffix = entry.suffix;
         let child_axi_port = format!("m_axi_{child_port}{suffix}");
-        if child_rtl_filter.is_none_or(|module| module.find_port(&child_axi_port).is_some()) {
-            let wire_name = format!("{m_axi_wire_prefix}{suffix}");
-            port_args.push(PortArg::new(
-                child_axi_port.as_str(),
-                direct_mmap_connection_expr(&wire_name, suffix, id_widths),
-            ));
+        if directions.allows_suffix(suffix) {
+            if child_rtl_filter.is_none_or(|module| module.find_port(&child_axi_port).is_some()) {
+                let wire_name = format!("{m_axi_wire_prefix}{suffix}");
+                port_args.push(PortArg::new(
+                    child_axi_port.as_str(),
+                    direct_mmap_connection_expr(&wire_name, suffix, id_widths),
+                ));
+            }
+        } else if let Some(port) = child_rtl.and_then(|module| module.find_port(&child_axi_port)) {
+            let connection = match entry.direction {
+                PortDir::Output => Expr::lit(""),
+                PortDir::Input => {
+                    let width = child_rtl
+                        .and_then(|module| crate::state::mmap::resolve_rtl_port_width(module, port))
+                        .unwrap_or_else(|| entry.width(data_width, AXI_ADDR_WIDTH, child_id_width));
+                    Expr::int_const(width, 0)
+                }
+            };
+            port_args.push(PortArg::new(child_axi_port.as_str(), connection));
         }
     }
 }

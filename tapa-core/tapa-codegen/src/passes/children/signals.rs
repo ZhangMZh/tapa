@@ -14,7 +14,9 @@ use tapa_rtl::builder::{ContinuousAssign, Expr};
 use super::fsm::{
     generate_autorun_start, generate_child_fsm, generate_is_done_assign, generate_start_assign,
 };
-use super::instance::{build_child_instance_with_reset, ChildMmapBinding, ChildMmapBindings};
+use super::instance::{
+    build_child_instance_with_reset, ChildMmapBinding, ChildMmapBindings, ChildMmapRoute,
+};
 use crate::instance_signals::InstanceSignals;
 use crate::passes::async_mmap;
 use crate::passes::{
@@ -475,12 +477,25 @@ fn build_mmap_bindings(
                         top_port: parent.to_owned(),
                     })
                 });
-            let binding = if let Some(prefix) = pipelined {
+            let conn = stage.mmap_conns.get(parent);
+            let data_width = conn.map_or(64, |c| c.geometry.data_width());
+            let (binding, directions, child_id_width) = if let Some(prefix) = pipelined {
                 // The direct-interface catalog rejects shared mmaps and hmaps,
                 // so pipeline plans cannot overlap crossbar routes.
-                ChildMmapBinding::Pipelined {
-                    wire_prefix: prefix,
-                }
+                let dirs = conn.map_or(
+                    tapa_protocol::AxiDirections::READ_WRITE,
+                    crate::state::mmap::MMapConnection::directions,
+                );
+                let id_w = conn
+                    .and_then(|c| c.slaves.first())
+                    .map_or(tapa_protocol::AXI_ID_WIDTH, |s| s.id_width);
+                (
+                    ChildMmapBinding::Pipelined {
+                        wire_prefix: prefix,
+                    },
+                    dirs,
+                    id_w,
+                )
             } else if let Some(&slave_index) = stage.mmap_slave_map.get(&(
                 parent.to_owned(),
                 inst.child_name.to_owned(),
@@ -490,15 +505,37 @@ fn build_mmap_bindings(
             )) {
                 // This index was built from the same connection's slave list.
                 let conn = &stage.mmap_conns[parent];
-                ChildMmapBinding::Crossbar {
-                    slave_index,
-                    wire_id_width: m_axi::crossbar_slave_id_width(conn),
-                    child_id_width: conn.slaves[slave_index].id_width,
-                }
+                let slave = &conn.slaves[slave_index];
+                (
+                    ChildMmapBinding::Crossbar {
+                        slave_index,
+                        wire_id_width: m_axi::crossbar_slave_id_width(conn),
+                        child_id_width: slave.id_width,
+                    },
+                    slave.directions,
+                    slave.id_width,
+                )
             } else {
-                ChildMmapBinding::Direct
+                let dirs = conn.map_or(
+                    tapa_protocol::AxiDirections::READ_WRITE,
+                    crate::state::mmap::MMapConnection::directions,
+                );
+                let id_w = conn
+                    .and_then(|c| c.slaves.first())
+                    .map_or(tapa_protocol::AXI_ID_WIDTH, |s| s.id_width);
+                (ChildMmapBinding::Direct, dirs, id_w)
             };
-            mmap_bindings.insert(child_port.clone(), channel, parent.to_owned(), binding);
+            mmap_bindings.insert(
+                child_port.clone(),
+                channel,
+                ChildMmapRoute {
+                    parent_arg: parent.to_owned(),
+                    binding,
+                    directions,
+                    data_width,
+                    child_id_width,
+                },
+            );
         }
     }
     mmap_bindings
@@ -548,10 +585,17 @@ fn add_async_mmap_bridges(
         if active_tags.is_empty() {
             continue;
         }
-        let enabled = async_mmap::enabled_axi_directions(child_rtl, child_port, &active_tags);
+        let mut enabled = async_mmap::enabled_axi_directions(child_rtl, child_port, &active_tags);
+        if let Some(route) = mmap_bindings.route(child_port, None) {
+            if !route.directions.write {
+                enabled.write = false;
+            }
+            if !route.directions.read {
+                enabled.read = false;
+            }
+        }
         let binding = mmap_bindings.get(child_port, None);
         let m_axi_wire_prefix = binding.wire_prefix(parent);
-        let upstream_m_axi_prefix = binding.upstream_wire_prefix(parent);
         let bridge_base = async_mmap::bridge_base_from_m_axi_prefix(&m_axi_wire_prefix);
         // Aggregation already derived the width with the same
         // parent-then-child port precedence.
@@ -578,7 +622,6 @@ fn add_async_mmap_bridges(
                 &bridge_base,
                 &instance_name,
                 &m_axi_wire_prefix,
-                &upstream_m_axi_prefix,
                 &active_tags,
                 enabled,
                 data_width,

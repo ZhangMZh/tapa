@@ -1200,7 +1200,7 @@ int main() {
   auto d = std::make_unique<Vtop>();
   auto tick = [&]() { d->ap_clk = 1; d->eval(); d->ap_clk = 0; d->eval(); };
   d->ap_clk = 0; d->ap_rst_n = 0; d->ap_start = 0; d->n = 4;
-  d->m_axi_out_AWREADY = 1; d->m_axi_out_WREADY = 1; d->m_axi_out_ARREADY = 1;
+  d->m_axi_out_AWREADY = 1; d->m_axi_out_WREADY = 1;
   for (int i = 0; i < 16; ++i) tick();
   d->ap_rst_n = 1;
   for (int i = 0; i < 16; ++i) tick();

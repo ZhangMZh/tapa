@@ -1,9 +1,9 @@
 //! M-AXI port generation and parameterized AXI crossbar emission.
 
 use tapa_protocol::{
-    m_axi_compact_ports, m_axi_compact_suffixes, m_axi_ports, AxiPort, AxiWidth, PortDir,
-    AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK, HANDSHAKE_RST, M_AXI_MAX_OUTSTANDING,
-    M_AXI_PREFIX,
+    m_axi_compact_ports, m_axi_compact_suffixes, m_axi_compact_suffixes_for, m_axi_ports_for,
+    AxiDirections, AxiPort, AxiWidth, PortDir, AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK,
+    HANDSHAKE_RST, M_AXI_MAX_OUTSTANDING, M_AXI_PREFIX,
 };
 use tapa_rtl::builder::{ContinuousAssign, Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
@@ -20,12 +20,8 @@ use crate::state::views::{ModuleTable, OutputSet};
 ///
 /// Iterates all AXI channels (AR, AW, B, R, W) and their sub-ports,
 /// adding properly-typed ports to the module.
-pub(crate) fn add_m_axi_ports(
-    module: &mut MutableModule,
-    name: &str,
-    data_width: u32,
-    addr_width: u32,
-) {
+#[cfg(test)]
+fn add_m_axi_ports(module: &mut MutableModule, name: &str, data_width: u32, addr_width: u32) {
     add_m_axi_ports_with_id_width(module, name, data_width, addr_width, AXI_ID_WIDTH);
 }
 
@@ -37,22 +33,44 @@ pub fn add_m_axi_ports_with_id_width(
     addr_width: u32,
     id_width: u32,
 ) {
-    for port in build_m_axi_ports(name, data_width, addr_width, id_width) {
+    add_m_axi_ports_with_directions(
+        module,
+        name,
+        data_width,
+        addr_width,
+        id_width,
+        AxiDirections::READ_WRITE,
+    );
+}
+
+/// Add M-AXI ports for the enabled `directions` with an explicit AXI ID width.
+pub fn add_m_axi_ports_with_directions(
+    module: &mut MutableModule,
+    name: &str,
+    data_width: u32,
+    addr_width: u32,
+    id_width: u32,
+    directions: AxiDirections,
+) {
+    for port in
+        build_m_axi_ports_with_directions(name, data_width, addr_width, id_width, directions)
+    {
         let _ = module.add_port(port);
     }
 }
 
 /// The ordered AXI declarations shared by generated fabric and custom RTL shells.
-pub(crate) fn build_m_axi_ports(
+pub(crate) fn build_m_axi_ports_with_directions(
     name: &str,
     data_width: u32,
     addr_width: u32,
     id_width: u32,
+    directions: AxiDirections,
 ) -> Vec<Port> {
     let prefix = format!("{M_AXI_PREFIX}{}", sanitize_array_name(name));
     let mut ports = Vec::new();
 
-    for entry in m_axi_ports() {
+    for entry in m_axi_ports_for(directions.non_empty()) {
         let port_name = format!("{prefix}{}", entry.suffix);
         let direction = match entry.direction {
             PortDir::Output => Direction::Output,
@@ -147,6 +165,14 @@ pub(crate) fn build_crossbar_params(conn: &MMapConnection) -> Vec<ParamArg> {
         ));
     }
 
+    let dirs = conn.directions();
+    if !dirs.read {
+        params.push(ParamArg::new("ENABLE_READ", Expr::int(0)));
+    }
+    if !dirs.write {
+        params.push(ParamArg::new("ENABLE_WRITE", Expr::int(0)));
+    }
+
     params
 }
 
@@ -179,33 +205,57 @@ pub(crate) fn build_crossbar_instance(conn: &MMapConnection) -> ModuleInstance {
     // Upstream master ports.
     let chan_count = conn.channel_count();
     let is_hmap = conn.geometry.is_hmap();
+    let master_dirs = conn.directions();
+    let data_width = conn.geometry.data_width();
+    let master_id_width = conn.id_width();
     for channel_idx in 0..chan_count {
         let m_prefix = if is_hmap {
             format!("{M_AXI_PREFIX}{arg_name}_{channel_idx}")
         } else {
             format!("{M_AXI_PREFIX}{arg_name}")
         };
-        for suffix in m_axi_compact_suffixes() {
-            let signal = if is_hmap && suffix.ends_with("ADDR") {
-                crossbar_master_addr_raw(&arg_name, channel_idx, suffix)
+        for port in m_axi_compact_ports() {
+            let suffix = port.suffix;
+            let connection = if master_dirs.allows_suffix(suffix) {
+                let signal = if is_hmap && suffix.ends_with("ADDR") {
+                    crossbar_master_addr_raw(&arg_name, channel_idx, suffix)
+                } else {
+                    format!("{m_prefix}{suffix}")
+                };
+                Expr::ident(signal)
             } else {
-                format!("{m_prefix}{suffix}")
+                match port.direction {
+                    PortDir::Output => Expr::lit(""),
+                    PortDir::Input => {
+                        Expr::int_const(port.width(data_width, AXI_ADDR_WIDTH, master_id_width), 0)
+                    }
+                }
             };
             ports.push(PortArg::new(
                 format!("m{channel_idx:02}{suffix}"),
-                Expr::ident(signal),
+                connection,
             ));
         }
     }
 
-    // Downstream slave ports — wire to internal per-child signals.
-    for slave_idx in 0..conn.slaves.len() {
+    // Downstream slave ports — wire enabled directions to internal per-child
+    // signals and terminate disabled directions on the crossbar side.
+    for (slave_idx, slave) in conn.slaves.iter().enumerate() {
         let s_wire_prefix = crossbar_slave_prefix(&arg_name, slave_idx);
-        for suffix in m_axi_compact_suffixes() {
-            ports.push(PortArg::new(
-                format!("s{slave_idx:02}{suffix}"),
-                Expr::ident(format!("{s_wire_prefix}{suffix}")),
-            ));
+        let s_dirs = slave.directions.non_empty();
+        for port in m_axi_compact_ports() {
+            let suffix = port.suffix;
+            let connection = if s_dirs.allows_suffix(suffix) {
+                Expr::ident(format!("{s_wire_prefix}{suffix}"))
+            } else {
+                match port.direction {
+                    PortDir::Output => {
+                        Expr::int_const(crossbar_slave_suffix_width(conn, suffix), 0)
+                    }
+                    PortDir::Input => Expr::lit(""),
+                }
+            };
+            ports.push(PortArg::new(format!("s{slave_idx:02}{suffix}"), connection));
         }
     }
 
@@ -292,6 +342,8 @@ pub(crate) fn generate_crossbar_rtl(conn: &MMapConnection) -> String {
     for idx in 0..slaves {
         params.push(format!("parameter S{idx:02}_THREADS = 1"));
     }
+    params.push("parameter ENABLE_READ = 1".to_string());
+    params.push("parameter ENABLE_WRITE = 1".to_string());
 
     let mut ports: Vec<String> = vec!["input wire clk".to_string(), "input wire rst".to_string()];
     for ch_idx in 0..channels {
@@ -359,8 +411,8 @@ pub(crate) fn generate_crossbar_rtl(conn: &MMapConnection) -> String {
         ".M_REGIONS(1)".to_string(),
         format!(".M_BASE_ADDR({{{m_base_addr}}})"),
         format!(".M_ADDR_WIDTH({{{m_addr_width}}})"),
-        format!(".M_CONNECT_READ({{{connect_bits}{{1'b1}}}})"),
-        format!(".M_CONNECT_WRITE({{{connect_bits}{{1'b1}}}})"),
+        format!(".M_CONNECT_READ({{{connect_bits}{{ENABLE_READ != 0 ? 1'b1 : 1'b0}}}})"),
+        format!(".M_CONNECT_WRITE({{{connect_bits}{{ENABLE_WRITE != 0 ? 1'b1 : 1'b0}}}})"),
         format!(".M_ISSUE({{{m_issue}}})"),
     ];
 
@@ -468,20 +520,24 @@ pub(crate) fn add_crossbar_slave_id_padding(
     mmap_bindings: &children::ChildMmapBindings,
 ) {
     let mut assigns = Vec::new();
-    for (parent, binding) in mmap_bindings.iter() {
-        let &children::ChildMmapBinding::Crossbar {
+    for route in mmap_bindings.routes() {
+        let children::ChildMmapBinding::Crossbar {
             slave_index,
             wire_id_width: target_width,
             child_id_width: child_width,
-        } = binding
+        } = route.binding
         else {
             continue;
         };
         if child_width >= target_width {
             continue;
         }
-        let wire_prefix = crossbar_slave_prefix(parent, slave_index);
-        for suffix in ["_ARID", "_AWID"] {
+        let wire_prefix = crossbar_slave_prefix(&route.parent_arg, slave_index);
+        let dirs = route.directions.non_empty();
+        for (enabled, suffix) in [(dirs.read, "_ARID"), (dirs.write, "_AWID")] {
+            if !enabled {
+                continue;
+            }
             let wire_name = format!("{wire_prefix}{suffix}");
             assigns.push(ContinuousAssign::new(
                 Expr::range(
@@ -504,9 +560,18 @@ pub(crate) fn add_crossbar_slave_id_padding(
 /// with the values a Vitis HLS `m_axi` adapter drives on a channel it uses.
 /// The compact interface a task's children connect leaves them out, so this
 /// is the one place every path to memory gets them.
-fn tie_optional_address_ports(module: &mut MutableModule, name: &str) {
+fn tie_optional_address_ports(module: &mut MutableModule, name: &str, directions: AxiDirections) {
+    let dirs = directions.non_empty();
     let prefix = format!("{M_AXI_PREFIX}{}", sanitize_array_name(name));
     for (stem, value) in OPTIONAL_AXI_ADDRESS_PORTS {
+        let enabled = if stem.starts_with("ar") {
+            dirs.read
+        } else {
+            dirs.write
+        };
+        if !enabled {
+            continue;
+        }
         module.add_assign(ContinuousAssign::new(
             Expr::ident(format!("{prefix}_{}", stem.to_ascii_uppercase())),
             Expr::lit(value),
@@ -524,6 +589,7 @@ pub(crate) fn add_m_axi_and_crossbars(
     mmap_conns: &std::collections::BTreeMap<String, crate::rtl_state::MMapConnection>,
 ) {
     for conn in mmap_conns.values() {
+        let dirs = conn.directions();
         if let Some(mm) = modules.get_mut(task_name) {
             let ports = if conn.geometry.is_hmap() {
                 (0..conn.channel_count())
@@ -533,14 +599,15 @@ pub(crate) fn add_m_axi_and_crossbars(
                 vec![conn.arg_name.clone()]
             };
             for port in &ports {
-                add_m_axi_ports_with_id_width(
+                add_m_axi_ports_with_directions(
                     mm,
                     port,
                     conn.geometry.data_width(),
                     AXI_ADDR_WIDTH,
                     conn.id_width(),
+                    dirs,
                 );
-                tie_optional_address_ports(mm, port);
+                tie_optional_address_ports(mm, port, dirs);
             }
         }
         if needs_crossbar(conn) {
@@ -560,7 +627,10 @@ pub(crate) fn add_m_axi_and_crossbars(
                             tapa_rtl::module::sanitize_array_name(&conn.arg_name),
                             channel_idx
                         );
-                        for suffix in ["_ARADDR", "_AWADDR"] {
+                        for (enabled, suffix) in [(dirs.read, "_ARADDR"), (dirs.write, "_AWADDR")] {
+                            if !enabled {
+                                continue;
+                            }
                             let raw = crossbar_master_addr_raw(&conn.arg_name, channel_idx, suffix);
                             let msb = (AXI_ADDR_WIDTH - 1).to_string();
                             let _ = mm.add_signal(tapa_rtl::mutation::wide_wire(&raw, &msb, "0"));
@@ -582,9 +652,9 @@ pub(crate) fn add_m_axi_and_crossbars(
                     }
                 }
 
-                for slave_idx in 0..conn.slaves.len() {
+                for (slave_idx, slave) in conn.slaves.iter().enumerate() {
                     let wire_prefix = crossbar_slave_prefix(&conn.arg_name, slave_idx);
-                    for suffix in tapa_protocol::m_axi_compact_suffixes() {
+                    for suffix in m_axi_compact_suffixes_for(slave.directions.non_empty()) {
                         let wire_name = format!("{wire_prefix}{suffix}");
                         // Resolve width from suffix name using protocol constants
                         let width = crossbar_slave_suffix_width(conn, suffix);
@@ -617,6 +687,7 @@ mod tests {
             channel: None,
             threads,
             id_width,
+            directions: AxiDirections::READ_WRITE,
         }
     }
 
@@ -628,6 +699,7 @@ mod tests {
             channel: None,
             threads,
             id_width: 1,
+            directions: AxiDirections::READ_WRITE,
         }
     }
 

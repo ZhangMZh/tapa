@@ -220,6 +220,45 @@ impl Port {
         }
     }
 
+    /// Whether this memory-mapped port carries a `const`-qualified element
+    /// type (`tapa::mmap<const T>`, `tapa::mmaps<const T, N>`,
+    /// `tapa::hmap<const T, ...>`), which C++ forbids mutating.
+    #[must_use]
+    pub fn is_read_only_mmap(&self) -> bool {
+        if !self.cat.is_mmap_like() {
+            return false;
+        }
+        let Some(pointee) = self.ctype.trim().strip_suffix('*') else {
+            return false;
+        };
+        let mut outside_templates = String::with_capacity(pointee.len());
+        let mut angle_depth = 0u32;
+        for ch in pointee.chars() {
+            match ch {
+                '<' => {
+                    if angle_depth == 0 {
+                        outside_templates.push(' ');
+                    }
+                    angle_depth += 1;
+                }
+                '>' => {
+                    angle_depth = angle_depth.saturating_sub(1);
+                    if angle_depth == 0 {
+                        outside_templates.push(' ');
+                    }
+                }
+                _ if angle_depth == 0 => outside_templates.push(ch),
+                _ => {}
+            }
+        }
+        let top_level = outside_templates
+            .rsplit_once('*')
+            .map_or(outside_templates.as_str(), |(_, tail)| tail);
+        top_level
+            .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+            .any(|token| token == "const")
+    }
+
     /// Kernel argument names in declaration order, before synthesized RTL overrides.
     ///
     /// HLS single streams bind to `ap_fifo` names ending in `_s`; plural streams
@@ -400,6 +439,38 @@ mod tests {
             compact,
             "stamped port must round-trip verbatim",
         );
+    }
+
+    #[test]
+    fn is_read_only_mmap_checks_top_level_pointee_constness() {
+        let mk = |cat: ArgCategory, ctype: &str| Port {
+            cat,
+            name: "mem".to_owned(),
+            ctype: ctype.to_owned(),
+            width: 32,
+            chan_count: None,
+            chan_size: None,
+            frame: None,
+            aie_plio: None,
+            stream_depth: None,
+            mmap_addr_width: None,
+            aie_movers: None,
+            ring: None,
+            axis_packet: false,
+        };
+
+        assert!(mk(ArgCategory::Mmap, "const float*").is_read_only_mmap());
+        assert!(mk(ArgCategory::Mmap, "float const*").is_read_only_mmap());
+        assert!(mk(ArgCategory::Mmap, "const tapa::u<512>*").is_read_only_mmap());
+        assert!(mk(ArgCategory::Mmap, "tapa::u<512> const*").is_read_only_mmap());
+        assert!(mk(ArgCategory::Mmap, "const int* const*").is_read_only_mmap());
+        assert!(mk(ArgCategory::AsyncMmap, "const float*").is_read_only_mmap());
+
+        assert!(!mk(ArgCategory::Mmap, "float*").is_read_only_mmap());
+        assert!(!mk(ArgCategory::Mmap, "MyStruct<const int>*").is_read_only_mmap());
+        assert!(!mk(ArgCategory::Mmap, "MyConstValue*").is_read_only_mmap());
+        assert!(!mk(ArgCategory::Mmap, "const int**").is_read_only_mmap());
+        assert!(!mk(ArgCategory::Scalar, "const float*").is_read_only_mmap());
     }
 
     #[test]

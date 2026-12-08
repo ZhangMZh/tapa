@@ -4,8 +4,8 @@ use tapa_ir::port::ArgCategory;
 use tapa_ir::Task;
 use tapa_protocol::{
     frame_signal_width, frame_signals, stream_data_wire_width, stream_peek_port_name,
-    stream_port_name, PortDir, AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK, HANDSHAKE_DONE,
-    HANDSHAKE_IDLE, HANDSHAKE_READY, HANDSHAKE_RST_N, HANDSHAKE_START,
+    stream_port_name, AxiDirections, PortDir, AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK,
+    HANDSHAKE_DONE, HANDSHAKE_IDLE, HANDSHAKE_READY, HANDSHAKE_RST_N, HANDSHAKE_START,
 };
 use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::mutation::{simple_port, wide_port};
@@ -19,12 +19,13 @@ fn port_with_width(name: impl Into<String>, direction: Direction, width: u32) ->
     }
 }
 
-fn add_m_axi_ports(ports: &mut Vec<Port>, name: &str, data_width: u32) {
-    ports.extend(crate::m_axi::build_m_axi_ports(
+fn add_m_axi_ports(ports: &mut Vec<Port>, name: &str, data_width: u32, directions: AxiDirections) {
+    ports.extend(crate::m_axi::build_m_axi_ports_with_directions(
         name,
         data_width,
         AXI_ADDR_WIDTH,
         AXI_ID_WIDTH,
+        directions,
     ));
 }
 
@@ -122,7 +123,13 @@ fn add_async_mmap_ports(ports: &mut Vec<Port>, name: &str, data_width: u32) {
     add_istream_ports(ports, &stream, &peek, 8);
 }
 
-fn add_mmap_ports(ports: &mut Vec<Port>, name: &str, width: u32, chan_count: Option<u32>) {
+fn add_mmap_ports(
+    ports: &mut Vec<Port>,
+    name: &str,
+    width: u32,
+    chan_count: Option<u32>,
+    directions: AxiDirections,
+) {
     let name = sanitize_array_name(name);
     if let Some(chan_count) = chan_count {
         for idx in 0..chan_count {
@@ -132,7 +139,7 @@ fn add_mmap_ports(ports: &mut Vec<Port>, name: &str, width: u32, chan_count: Opt
                 Direction::Input,
                 AXI_ADDR_WIDTH,
             ));
-            add_m_axi_ports(ports, &indexed_name, width);
+            add_m_axi_ports(ports, &indexed_name, width, directions);
         }
     } else {
         ports.push(port_with_width(
@@ -140,7 +147,7 @@ fn add_mmap_ports(ports: &mut Vec<Port>, name: &str, width: u32, chan_count: Opt
             Direction::Input,
             AXI_ADDR_WIDTH,
         ));
-        add_m_axi_ports(ports, &name, width);
+        add_m_axi_ports(ports, &name, width, directions);
     }
 }
 
@@ -189,12 +196,20 @@ pub fn render_task_template(name: &str, task: &Task) -> String {
             ArgCategory::AsyncMmap => {
                 add_async_mmap_ports(&mut ports, &task_port.name, task_port.width);
             }
-            ArgCategory::Mmap => add_mmap_ports(
-                &mut ports,
-                &task_port.name,
-                task_port.width,
-                task_port.chan_count,
-            ),
+            ArgCategory::Mmap => {
+                let directions = if task_port.is_read_only_mmap() {
+                    AxiDirections::READ_ONLY
+                } else {
+                    AxiDirections::READ_WRITE
+                };
+                add_mmap_ports(
+                    &mut ports,
+                    &task_port.name,
+                    task_port.width,
+                    task_port.chan_count,
+                    directions,
+                );
+            }
         }
     }
 

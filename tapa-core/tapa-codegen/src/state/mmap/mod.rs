@@ -11,8 +11,8 @@ pub mod direct;
 use std::collections::BTreeMap;
 
 use tapa_ir::task::TaskLevel;
-use tapa_ir::{MemoryGeometry, Port as IrPort};
-use tapa_protocol::{m_axi_compact_ports, AxiWidth};
+use tapa_ir::{ArgCategory, MemoryGeometry, Port as IrPort};
+use tapa_protocol::{m_axi_compact_ports, m_axi_compact_ports_for, AxiDirections, AxiWidth};
 use tapa_rtl::expression::{expression_as_u32, expression_source, Expression};
 use tapa_rtl::module::sanitize_array_name;
 use tapa_rtl::port::Port as RtlPort;
@@ -128,6 +128,8 @@ pub struct MMapSlave {
     /// AXI ID width the child port presents (from its RTL module and
     /// any nested aggregation).
     pub id_width: u32,
+    /// Enabled read/write AXI halves this slave requires.
+    pub directions: AxiDirections,
 }
 
 /// Aggregated M-AXI memory-mapped connection info for a single argument.
@@ -170,6 +172,21 @@ impl MMapConnection {
     pub fn total_threads(&self) -> u32 {
         self.slaves.iter().map(|s| s.threads).sum()
     }
+
+    /// Enabled read/write AXI halves required across all bound slaves.
+    #[must_use]
+    pub fn directions(&self) -> AxiDirections {
+        self.slaves
+            .iter()
+            .fold(
+                AxiDirections {
+                    read: false,
+                    write: false,
+                },
+                |acc, slave| acc.union(slave.directions),
+            )
+            .non_empty()
+    }
 }
 
 impl TopologyWithRtl {
@@ -211,8 +228,8 @@ impl TopologyWithRtl {
                     let child_task = self.data_design().tasks.get(child_task_name.as_str());
                     let port = child_task
                         .and_then(|t| t.ports.iter().find(|p| p.name == *child_port_name));
-                    let (child_id_width, child_threads, child_bus_width) =
-                        self.child_mmap_summary(child_task_name, child_port_name, cache)?;
+                    let (child_id_width, child_threads, child_bus_width, mut child_directions) =
+                        self.child_mmap_summary(child_task_name, child_port_name, arg.cat, cache)?;
 
                     // Group by parent scope arg name, not child port name. An
                     // mmap never binds a constant, so an unnamed one has no
@@ -221,6 +238,10 @@ impl TopologyWithRtl {
                         continue;
                     };
                     let parent_port = task.ports.iter().find(|p| p.name == *parent_arg_name);
+                    if parent_port.is_some_and(IrPort::is_read_only_mmap) {
+                        child_directions.write = false;
+                        child_directions = child_directions.non_empty();
+                    }
 
                     let geometry = merge_mmap_port_metadata(
                         task_name,
@@ -267,6 +288,7 @@ impl TopologyWithRtl {
                             channel,
                             threads: child_threads,
                             id_width: child_id_width,
+                            directions: child_directions,
                         });
                     }
                 }
@@ -293,11 +315,11 @@ impl TopologyWithRtl {
         Ok(connections)
     }
 
-    /// The `(id_width, threads, bus_width)` a child port presents to its
-    /// parent: the RTL module's AXI ID port width combined with the child's
-    /// own nested aggregation (an upper child sharing the mmap internally
-    /// presents its aggregated totals; a leaf presents 1 thread). The bus
-    /// width is the data width of a leaf's own M-AXI port as its RTL
+    /// The `(id_width, threads, bus_width, directions)` a child port presents
+    /// to its parent: the RTL module's AXI ID port width combined with the
+    /// child's own nested aggregation (an upper child sharing the mmap
+    /// internally presents its aggregated totals; a leaf presents 1 thread).
+    /// The bus width is the data width of a leaf's own M-AXI port as its RTL
     /// declares it, which HLS rounds up to a power of two bytes, as AXI
     /// requires (a 96-bit element gets a 128-bit bus), or an upper child's
     /// aggregated one; `None` for a leaf without M-AXI ports, an
@@ -306,53 +328,155 @@ impl TopologyWithRtl {
         &self,
         child_task_name: &str,
         child_port_name: &str,
+        binding_cat: ArgCategory,
         cache: &mut BTreeMap<String, BTreeMap<String, MMapConnection>>,
-    ) -> Result<(u32, u32, Option<u32>), CodegenError> {
+    ) -> Result<(u32, u32, Option<u32>, AxiDirections), CodegenError> {
         let child_port = sanitize_array_name(child_port_name);
         let prefix = format!("m_axi_{child_port}");
+        let child_task = self.data_design().tasks.get(child_task_name);
+        let child_ir_port =
+            child_task.and_then(|task| task.ports.iter().find(|p| p.name == child_port_name));
+        let read_only_type = child_ir_port.is_some_and(IrPort::is_read_only_mmap);
         // Planning policy: fold the ID-port widths with `max` for a safe
         // upper estimate (ID wires that are too narrow would corrupt
         // routing; wider ones cost a few bits). Absent modules and symbolic
         // widths fall back to the single-bit minimum.
-        let module_id_width = self
+        let attached_module = self
             .module_map
             .get(child_task_name)
+            .map(|module| &module.inner);
+        let module_id_width = attached_module
             .and_then(|module| {
-                rtl_m_axi_id_widths(&module.inner, &prefix)
+                rtl_m_axi_id_widths(module, &prefix)
                     .into_iter()
                     .filter_map(|(_, _, width)| width)
                     .max()
             })
             .unwrap_or(1);
 
-        let is_upper = self
-            .data_design()
-            .tasks
-            .get(child_task_name)
-            .is_some_and(|task| task.level == TaskLevel::Upper);
-        let (nested_id_width, threads, bus_width) = if is_upper {
+        let is_upper = child_task.is_some_and(|task| task.level == TaskLevel::Upper);
+        let (nested_id_width, threads, bus_width, mut directions) = if is_upper {
             if !cache.contains_key(child_task_name) {
                 let conns = self.aggregate_mmap_connections_cached(child_task_name, cache)?;
                 cache.insert(child_task_name.to_owned(), conns);
             }
-            cache[child_task_name]
-                .get(child_port_name)
-                .map_or((1, 1, None), |conn| {
+            cache[child_task_name].get(child_port_name).map_or(
+                (1, 1, None, AxiDirections::READ_WRITE),
+                |conn| {
                     (
                         conn.id_width(),
                         conn.total_threads(),
                         Some(conn.geometry.data_width()),
+                        conn.directions(),
                     )
-                })
+                },
+            )
         } else {
-            let bus_width = self
-                .module_map
-                .get(child_task_name)
-                .and_then(|module| rtl_m_axi_data_width(&module.inner, &prefix));
-            (1, 1, bus_width)
+            let bus_width =
+                attached_module.and_then(|module| rtl_m_axi_data_width(module, &prefix));
+            let cat = child_ir_port.map_or(binding_cat, |port| port.cat);
+            let directions =
+                leaf_mmap_directions(attached_module, child_port_name, cat, read_only_type);
+            (1, 1, bus_width, directions)
         };
-        Ok((module_id_width.max(nested_id_width), threads, bus_width))
+        if read_only_type {
+            directions.write = false;
+            directions = directions.non_empty();
+        }
+        Ok((
+            module_id_width.max(nested_id_width),
+            threads,
+            bus_width,
+            directions,
+        ))
     }
+}
+
+/// Determine the enabled AXI directions for one leaf child memory port.
+pub fn leaf_mmap_directions(
+    module: Option<&VerilogModule>,
+    child_port_name: &str,
+    category: ArgCategory,
+    read_only_type: bool,
+) -> AxiDirections {
+    let sanitized = sanitize_array_name(child_port_name);
+    let prefix = format!("m_axi_{sanitized}");
+    if category == ArgCategory::AsyncMmap {
+        if let Some(module) = module {
+            if !crate::passes::async_mmap::has_direct_m_axi_ports(module, child_port_name) {
+                let tags = crate::passes::async_mmap::active_tags(module, child_port_name);
+                if !tags.is_empty() {
+                    let mut dirs = crate::passes::async_mmap::enabled_axi_directions(
+                        module,
+                        child_port_name,
+                        &tags,
+                    );
+                    if read_only_type {
+                        dirs.write = false;
+                    }
+                    return dirs.non_empty();
+                }
+            }
+        }
+    }
+    rtl_compact_m_axi_directions(module, &prefix, read_only_type)
+}
+
+/// Present compact M-AXI halves declared on `module` under `prefix`.
+pub fn rtl_present_compact_m_axi_directions(module: &VerilogModule, prefix: &str) -> AxiDirections {
+    let read = m_axi_compact_ports_for(AxiDirections::READ_ONLY).any(|port| {
+        module
+            .find_port(&format!("{prefix}{}", port.suffix))
+            .is_some()
+    });
+    let write = m_axi_compact_ports_for(AxiDirections::WRITE_ONLY).any(|port| {
+        module
+            .find_port(&format!("{prefix}{}", port.suffix))
+            .is_some()
+    });
+    AxiDirections { read, write }
+}
+
+/// Determine enabled AXI halves for a compact M-AXI leaf interface from
+/// port presence, unconditional zero tie-offs, and C++ `const` qualification.
+pub fn rtl_compact_m_axi_directions(
+    module: Option<&VerilogModule>,
+    prefix: &str,
+    read_only_type: bool,
+) -> AxiDirections {
+    let mut dirs = match module {
+        Some(module) => {
+            let present = rtl_present_compact_m_axi_directions(module, prefix).non_empty();
+            let zero_driven = module.unconditionally_zero_driven_names();
+            let read_addr_valid = format!("{prefix}_ARVALID");
+            let write_addr_valid = format!("{prefix}_AWVALID");
+            let write_data_valid = format!("{prefix}_WVALID");
+            let read_tied_off = present.read
+                && module.find_port(&read_addr_valid).is_some()
+                && zero_driven.contains(&read_addr_valid);
+            let write_tied_off = present.write
+                && module.find_port(&write_addr_valid).is_some()
+                && module.find_port(&write_data_valid).is_some()
+                && zero_driven.contains(&write_addr_valid)
+                && zero_driven.contains(&write_data_valid);
+            let live = AxiDirections {
+                read: present.read && !read_tied_off,
+                write: present.write && !write_tied_off,
+            };
+            // Inert port-only stub modules tie every output low; keep present
+            // halves unless one direction is live while the other is tied off.
+            if live.read || live.write {
+                live
+            } else {
+                present
+            }
+        }
+        None => AxiDirections::READ_WRITE,
+    };
+    if read_only_type {
+        dirs.write = false;
+    }
+    dirs.non_empty()
 }
 
 /// Compute the parent-facing AXI ID width: the child's own ID width
@@ -395,7 +519,7 @@ fn rtl_m_axi_data_width(module: &VerilogModule, prefix: &str) -> Option<u32> {
         .and_then(|port| resolve_rtl_port_width(module, port))
 }
 
-fn resolve_rtl_port_width(module: &VerilogModule, port: &RtlPort) -> Option<u32> {
+pub fn resolve_rtl_port_width(module: &VerilogModule, port: &RtlPort) -> Option<u32> {
     let Some(width) = &port.width else {
         return Some(1);
     };

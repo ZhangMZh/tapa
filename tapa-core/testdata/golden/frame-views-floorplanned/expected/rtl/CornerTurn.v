@@ -73,32 +73,12 @@ module CornerTurn #(
   input wire m_axi_src_ARREADY,
   output wire [2:0] m_axi_src_ARSIZE,
   output wire m_axi_src_ARVALID,
-  output wire [63:0] m_axi_src_AWADDR,
-  output wire [1:0] m_axi_src_AWBURST,
-  output wire [3:0] m_axi_src_AWCACHE,
-  output wire m_axi_src_AWID,
-  output wire [7:0] m_axi_src_AWLEN,
-  output wire m_axi_src_AWLOCK,
-  output wire [2:0] m_axi_src_AWPROT,
-  output wire [3:0] m_axi_src_AWQOS,
-  input wire m_axi_src_AWREADY,
-  output wire [2:0] m_axi_src_AWSIZE,
-  output wire m_axi_src_AWVALID,
-  input wire m_axi_src_BID,
-  output wire m_axi_src_BREADY,
-  input wire [1:0] m_axi_src_BRESP,
-  input wire m_axi_src_BVALID,
   input wire [31:0] m_axi_src_RDATA,
   input wire m_axi_src_RID,
   input wire m_axi_src_RLAST,
   output wire m_axi_src_RREADY,
   input wire [1:0] m_axi_src_RRESP,
-  input wire m_axi_src_RVALID,
-  output wire [31:0] m_axi_src_WDATA,
-  output wire m_axi_src_WLAST,
-  input wire m_axi_src_WREADY,
-  output wire [3:0] m_axi_src_WSTRB,
-  output wire m_axi_src_WVALID
+  input wire m_axi_src_RVALID
 );
 
 (* max_fanout = 256 *) wire ap_rst;
@@ -293,28 +273,28 @@ Load Load_0 (
   .m_axi_src_ARREADY(m_axi_src_ARREADY),
   .m_axi_src_ARSIZE(m_axi_src_ARSIZE),
   .m_axi_src_ARVALID(m_axi_src_ARVALID),
-  .m_axi_src_AWADDR(m_axi_src_AWADDR),
-  .m_axi_src_AWBURST(m_axi_src_AWBURST),
-  .m_axi_src_AWID(m_axi_src_AWID),
-  .m_axi_src_AWLEN(m_axi_src_AWLEN),
-  .m_axi_src_AWREADY(m_axi_src_AWREADY),
-  .m_axi_src_AWSIZE(m_axi_src_AWSIZE),
-  .m_axi_src_AWVALID(m_axi_src_AWVALID),
-  .m_axi_src_BID(m_axi_src_BID),
-  .m_axi_src_BREADY(m_axi_src_BREADY),
-  .m_axi_src_BRESP(m_axi_src_BRESP),
-  .m_axi_src_BVALID(m_axi_src_BVALID),
+  .m_axi_src_AWADDR(),
+  .m_axi_src_AWBURST(),
+  .m_axi_src_AWID(),
+  .m_axi_src_AWLEN(),
+  .m_axi_src_AWREADY(1'd0),
+  .m_axi_src_AWSIZE(),
+  .m_axi_src_AWVALID(),
+  .m_axi_src_BID(1'd0),
+  .m_axi_src_BREADY(),
+  .m_axi_src_BRESP(2'd0),
+  .m_axi_src_BVALID(1'd0),
   .m_axi_src_RDATA(m_axi_src_RDATA),
   .m_axi_src_RID(m_axi_src_RID),
   .m_axi_src_RLAST(m_axi_src_RLAST),
   .m_axi_src_RREADY(m_axi_src_RREADY),
   .m_axi_src_RRESP(m_axi_src_RRESP),
   .m_axi_src_RVALID(m_axi_src_RVALID),
-  .m_axi_src_WDATA(m_axi_src_WDATA),
-  .m_axi_src_WLAST(m_axi_src_WLAST),
-  .m_axi_src_WREADY(m_axi_src_WREADY),
-  .m_axi_src_WSTRB(m_axi_src_WSTRB),
-  .m_axi_src_WVALID(m_axi_src_WVALID)
+  .m_axi_src_WDATA(),
+  .m_axi_src_WLAST(),
+  .m_axi_src_WREADY(1'd0),
+  .m_axi_src_WSTRB(),
+  .m_axi_src_WVALID()
 );
 
 tapa_control_pipeline #(
@@ -762,10 +742,6 @@ assign m_axi_dst_ARLOCK = 1'b0;
 assign m_axi_dst_ARCACHE = 4'b0011;
 assign m_axi_dst_ARPROT = 3'b000;
 assign m_axi_dst_ARQOS = 4'b0000;
-assign m_axi_src_AWLOCK = 1'b0;
-assign m_axi_src_AWCACHE = 4'b0011;
-assign m_axi_src_AWPROT = 3'b000;
-assign m_axi_src_AWQOS = 4'b0000;
 assign m_axi_src_ARLOCK = 1'b0;
 assign m_axi_src_ARCACHE = 4'b0011;
 assign m_axi_src_ARPROT = 3'b000;

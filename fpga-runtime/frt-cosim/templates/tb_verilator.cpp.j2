@@ -105,10 +105,14 @@ struct AxiWriteReq {
 
 {% for arg in mmap_args %}
 static MemRegion mem_{{ arg.ident }}(0x{{ "{:016x}"|format(arg.base_addr) }}ULL);
+{% if arg.has_read %}
 static std::deque<AxiReadReq<std::remove_reference_t<decltype(dut->{{ arg.axi.arid }})>>> rd_q_{{ arg.ident }};
 static bool rd_have_data_{{ arg.ident }} = false;
+{% endif %}
+{% if arg.has_write %}
 static std::deque<AxiWriteReq<std::remove_reference_t<decltype(dut->{{ arg.axi.awid }})>>> wr_q_{{ arg.ident }};
 static std::deque<std::remove_reference_t<decltype(dut->{{ arg.axi.awid }})>> b_q_{{ arg.ident }};
+{% endif %}
 {% endfor %}
 
 {% for arg in stream_args %}
@@ -132,6 +136,7 @@ static void tick() {
 {% endfor %}
 {% endif %}
 {% for arg in mmap_args %}
+{% if arg.has_read %}
     if (dut->{{ arg.axi.arvalid }} && dut->{{ arg.axi.arready }}) {
       rd_q_{{ arg.ident }}.push_back({dut->{{ arg.axi.araddr }}, (uint8_t)dut->{{ arg.axi.arlen }},
                                       dut->{{ arg.axi.arid }}, 0, (uint8_t)dut->{{ arg.axi.arsize }}});
@@ -142,6 +147,8 @@ static void tick() {
       else r.beat++;
       rd_have_data_{{ arg.ident }} = false;
     }
+{% endif %}
+{% if arg.has_write %}
     if (dut->{{ arg.axi.awvalid }} && dut->{{ arg.axi.awready }}) {
       wr_q_{{ arg.ident }}.push_back({dut->{{ arg.axi.awaddr }}, dut->{{ arg.axi.awid }}, 0,
                                       (uint8_t)dut->{{ arg.axi.awsize }}});
@@ -163,6 +170,7 @@ static void tick() {
     if (dut->{{ arg.axi.bvalid }} && dut->{{ arg.axi.bready }}) {
       b_q_{{ arg.ident }}.pop_front();
     }
+{% endif %}
 {% endfor %}
 {% if mode == "vitis" %}
 {% for arg in stream_args %}
@@ -190,6 +198,7 @@ static void tick() {
 
 static void service_all_axi() {
 {% for arg in mmap_args %}
+{% if arg.has_read %}
   // ---- AR channel: advertise available queue capacity ----
   dut->{{ arg.axi.arready }} = (int(rd_q_{{ arg.ident }}.size()) < kMaxOutstanding) ? 1 : 0;
   // ---- R channel: serve head of read queue ----
@@ -214,6 +223,8 @@ static void service_all_axi() {
   } else {
     dut->{{ arg.axi.rvalid }} = 0;
   }
+{% endif %}
+{% if arg.has_write %}
   // ---- AW channel: advertise available queue capacity ----
   dut->{{ arg.axi.awready }} = (int(wr_q_{{ arg.ident }}.size()) < kMaxOutstanding) ? 1 : 0;
   // ---- W channel: accept data only after an address is queued ----
@@ -226,6 +237,7 @@ static void service_all_axi() {
   } else {
     dut->{{ arg.axi.bvalid }} = 0;
   }
+{% endif %}
 {% endfor %}
 }
 
@@ -426,6 +438,7 @@ int main(int argc, char** argv) {
   dut->s_axi_control_RREADY = 0;
 {% endif %}
 {% for arg in mmap_args %}
+{% if arg.has_read %}
   dut->{{ arg.axi.arready }} = 0;
   dut->{{ arg.axi.rvalid }} = 0;
 {% if arg.data_width_bytes > 8 %}
@@ -434,8 +447,11 @@ int main(int argc, char** argv) {
   dut->{{ arg.axi.rdata }} = 0;
 {% endif %}
   dut->{{ arg.axi.rlast }} = 0; dut->{{ arg.axi.rid }} = {}; dut->{{ arg.axi.rresp }} = 0;
+{% endif %}
+{% if arg.has_write %}
   dut->{{ arg.axi.awready }} = 0; dut->{{ arg.axi.wready }} = 0;
   dut->{{ arg.axi.bvalid }} = 0; dut->{{ arg.axi.bid }} = {}; dut->{{ arg.axi.bresp }} = 0;
+{% endif %}
 {% endfor %}
 
   for (int i = 0; i < 10; ++i) tick();

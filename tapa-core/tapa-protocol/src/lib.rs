@@ -307,9 +307,88 @@ impl AxiPort {
     }
 }
 
+/// Enabled read/write halves of an M-AXI master interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AxiDirections {
+    pub read: bool,
+    pub write: bool,
+}
+
+impl AxiDirections {
+    pub const READ_ONLY: Self = Self {
+        read: true,
+        write: false,
+    };
+    pub const WRITE_ONLY: Self = Self {
+        read: false,
+        write: true,
+    };
+    pub const READ_WRITE: Self = Self {
+        read: true,
+        write: true,
+    };
+
+    /// Union of directions required by multiple downstream consumers.
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self {
+            read: self.read || other.read,
+            write: self.write || other.write,
+        }
+    }
+
+    /// Normalize a degenerate `{false, false}` (e.g. an inert stub module) to
+    /// `READ_WRITE` so an emitted M-AXI interface always carries a valid
+    /// IP-XACT mode.
+    #[must_use]
+    pub const fn non_empty(self) -> Self {
+        if !self.read && !self.write {
+            Self::READ_WRITE
+        } else {
+            self
+        }
+    }
+
+    /// Whether `channel` (`"AR"`, `"R"`, `"AW"`, `"W"`, `"B"`) belongs to an
+    /// enabled direction.
+    #[must_use]
+    pub fn allows_channel(self, channel: &str) -> bool {
+        match channel {
+            "AR" | "R" => self.read,
+            "AW" | "W" | "B" => self.write,
+            _ => false,
+        }
+    }
+
+    /// Whether an M-AXI port `suffix` (`"_ARADDR"`, `"_WDATA"`, ...) belongs
+    /// to an enabled direction.
+    #[must_use]
+    pub fn allows_suffix(self, suffix: &str) -> bool {
+        if suffix == "_ARREGION" {
+            return self.read;
+        }
+        if suffix == "_AWREGION" {
+            return self.write;
+        }
+        M_AXI_CHANNELS
+            .iter()
+            .any(|ch| self.allows_channel(ch.name) && ch.ports.iter().any(|p| p.suffix == suffix))
+    }
+
+    /// IP-XACT `aximm` `READ_WRITE_MODE` bus parameter value.
+    #[must_use]
+    pub const fn ipxact_read_write_mode(self) -> &'static str {
+        match (self.read, self.write) {
+            (true, false) => "READ_ONLY",
+            (false, true) => "WRITE_ONLY",
+            _ => "READ_WRITE",
+        }
+    }
+}
+
 /// An AXI channel in emission order, with its valid/ready markers.
 pub struct AxiChannelInfo {
-    name: &'static str,
+    pub name: &'static str,
     pub ports: &'static [AxiPort],
     pub valid: &'static str,
     pub ready: &'static str,
@@ -400,8 +479,18 @@ pub fn m_axi_channel(name: &str) -> Option<&'static AxiChannelInfo> {
     M_AXI_CHANNELS.iter().find(|channel| channel.name == name)
 }
 
+pub fn m_axi_channels_for(dirs: AxiDirections) -> impl Iterator<Item = &'static AxiChannelInfo> {
+    M_AXI_CHANNELS
+        .iter()
+        .filter(move |channel| dirs.allows_channel(channel.name))
+}
+
 pub fn m_axi_ports() -> impl Iterator<Item = &'static AxiPort> {
     M_AXI_CHANNELS.iter().flat_map(|channel| channel.ports)
+}
+
+pub fn m_axi_ports_for(dirs: AxiDirections) -> impl Iterator<Item = &'static AxiPort> {
+    m_axi_channels_for(dirs).flat_map(|channel| channel.ports)
 }
 
 /// Compact fabric ports in emission order, excluding optional attributes.
@@ -409,9 +498,19 @@ pub fn m_axi_compact_ports() -> impl Iterator<Item = &'static AxiPort> {
     m_axi_ports().filter(|port| port.is_compact)
 }
 
+/// Compact fabric ports for the enabled `dirs`, in emission order.
+pub fn m_axi_compact_ports_for(dirs: AxiDirections) -> impl Iterator<Item = &'static AxiPort> {
+    m_axi_ports_for(dirs).filter(|port| port.is_compact)
+}
+
 /// Compact fabric suffixes in emission order, excluding optional attributes.
 pub fn m_axi_compact_suffixes() -> impl Iterator<Item = &'static str> {
     m_axi_compact_ports().map(|port| port.suffix)
+}
+
+/// Compact fabric suffixes for the enabled `dirs`, in emission order.
+pub fn m_axi_compact_suffixes_for(dirs: AxiDirections) -> impl Iterator<Item = &'static str> {
+    m_axi_compact_ports_for(dirs).map(|port| port.suffix)
 }
 
 /// Full recognition vocabulary, including attributes the fabric never emits.
@@ -524,5 +623,51 @@ mod tests {
         // Unknown shapes are rejected.
         assert_eq!(m_axi_port_direction("_FOO"), None);
         assert_eq!(m_axi_port_direction("ARADDR"), None);
+    }
+
+    #[test]
+    fn axi_directions_filter_channels_and_map_ipxact_modes() {
+        assert_eq!(
+            AxiDirections::READ_ONLY.ipxact_read_write_mode(),
+            "READ_ONLY"
+        );
+        assert_eq!(
+            AxiDirections::WRITE_ONLY.ipxact_read_write_mode(),
+            "WRITE_ONLY"
+        );
+        assert_eq!(
+            AxiDirections::READ_WRITE.ipxact_read_write_mode(),
+            "READ_WRITE"
+        );
+        assert_eq!(
+            AxiDirections {
+                read: false,
+                write: false
+            }
+            .non_empty(),
+            AxiDirections::READ_WRITE
+        );
+        assert_eq!(
+            AxiDirections::READ_ONLY.union(AxiDirections::WRITE_ONLY),
+            AxiDirections::READ_WRITE
+        );
+
+        let ro_suffixes: Vec<&str> = m_axi_ports_for(AxiDirections::READ_ONLY)
+            .map(|p| p.suffix)
+            .collect();
+        assert!(ro_suffixes.contains(&"_ARADDR"));
+        assert!(ro_suffixes.contains(&"_RDATA"));
+        assert!(!ro_suffixes.contains(&"_AWADDR"));
+        assert!(!ro_suffixes.contains(&"_WDATA"));
+        assert!(!ro_suffixes.contains(&"_BVALID"));
+
+        let wo_suffixes: Vec<&str> = m_axi_ports_for(AxiDirections::WRITE_ONLY)
+            .map(|p| p.suffix)
+            .collect();
+        assert!(wo_suffixes.contains(&"_AWADDR"));
+        assert!(wo_suffixes.contains(&"_WDATA"));
+        assert!(wo_suffixes.contains(&"_BVALID"));
+        assert!(!wo_suffixes.contains(&"_ARADDR"));
+        assert!(!wo_suffixes.contains(&"_RDATA"));
     }
 }

@@ -24,7 +24,9 @@ use crate::context::CliContext;
 use crate::error::{CliError, Result};
 use crate::state::work::FlowSettings;
 
-use super::kernel_xml_ports::{build_kernel_xml_ports, m_axi_param_block, ring_register_ports};
+use super::kernel_xml_ports::{
+    build_kernel_xml_ports, m_axi_param_block, ring_register_ports, RtlMAxiPort,
+};
 use super::{enforce_xo_suffix, enforce_zip_suffix, PackArgs};
 
 pub(super) fn pack_vitis(args: &PackArgs, ctx: &CliContext, state: &WorkState) -> Result<()> {
@@ -366,13 +368,14 @@ fn resolve_device_settings(work_dir: &Path, flow: &FlowSettings) -> Result<(Stri
     Ok((part_num, clock_period))
 }
 
-/// The M-AXI ports the top RTL declares, by base name, each with the width
-/// of its data bus when the RTL states one: HLS rounds an element up to a
-/// power of two bytes there, so the element's width may not be the bus's.
+/// The M-AXI ports the top RTL declares, by base name, each with its active
+/// read/write directions and the width of its data bus when the RTL states
+/// one: HLS rounds an element up to a power of two bytes there, so the
+/// element's width may not be the bus's.
 fn top_rtl_m_axi_bases(
     hdl_dir: &Path,
     top_name: &str,
-) -> Result<std::collections::BTreeMap<String, Option<u32>>> {
+) -> Result<std::collections::BTreeMap<String, RtlMAxiPort>> {
     let rtl_path = hdl_dir.join(format!("{top_name}.v"));
     let source = std::fs::read_to_string(&rtl_path).map_err(|e| {
         CliError::Codegen(format!(
@@ -405,10 +408,25 @@ fn top_rtl_m_axi_bases(
                     port.name,
                 ))
             })?;
-        let width = out.entry(base.to_owned()).or_insert(None);
+        let entry = out.entry(base.to_owned()).or_insert(RtlMAxiPort {
+            data_width: None,
+            directions: tapa_protocol::AxiDirections {
+                read: false,
+                write: false,
+            },
+        });
         if matches!(suffix, "_RDATA" | "_WDATA") {
-            *width = port.bit_width();
+            entry.data_width = port.bit_width();
         }
+        if tapa_protocol::AxiDirections::READ_ONLY.allows_suffix(suffix) {
+            entry.directions.read = true;
+        }
+        if tapa_protocol::AxiDirections::WRITE_ONLY.allows_suffix(suffix) {
+            entry.directions.write = true;
+        }
+    }
+    for info in out.values_mut() {
+        info.directions = info.directions.non_empty();
     }
     Ok(out)
 }
@@ -845,6 +863,14 @@ mod tests {
         .expect("write rtl");
         let bases = top_rtl_m_axi_bases(dir.path(), "Top").expect("project bases");
         assert_eq!(
+            bases["a"].directions,
+            tapa_protocol::AxiDirections::READ_ONLY
+        );
+        assert_eq!(
+            bases["b"].directions,
+            tapa_protocol::AxiDirections::WRITE_ONLY
+        );
+        assert_eq!(
             bases.into_keys().collect::<Vec<_>>(),
             vec!["a".to_owned(), "b".to_owned()]
         );
@@ -1140,5 +1166,105 @@ SOURCE=\"/home/tapa/execroot/_main/bazel-out/bin/tests/apps/vadd/vadd-xo.tapa/re
         );
         validate_slash_top(&detached_pure)
             .expect("detached pure-stream 512-bit top uses ap_ctrl_none");
+    }
+
+    #[test]
+    fn package_inputs_emit_read_write_mode_matching_top_rtl_m_axi_ports() {
+        struct InspectTclRunner;
+        impl ToolRunner for InspectTclRunner {
+            fn run(
+                &self,
+                inv: &tapa_xilinx::ToolInvocation,
+            ) -> tapa_xilinx::Result<tapa_xilinx::ToolOutput> {
+                let args = inv.local_args();
+                let source = args
+                    .windows(2)
+                    .find(|pair| pair[0] == "-source")
+                    .map(|pair| &pair[1])
+                    .expect("Vivado Tcl source");
+                let tcl = fs_err::read_to_string(source).expect("read rendered Tcl");
+                for (iface, mode) in [
+                    ("m_axi_ro", "READ_ONLY"),
+                    ("m_axi_wo", "WRITE_ONLY"),
+                    ("m_axi_rw", "READ_WRITE"),
+                ] {
+                    let add_cmd = format!(
+                        "ipx::add_bus_parameter -quiet READ_WRITE_MODE [ipx::get_bus_interfaces {iface}]"
+                    );
+                    let set_cmd = format!(
+                        "set_property value {mode} [ipx::get_bus_parameters READ_WRITE_MODE -of_objects [ipx::get_bus_interfaces {iface}]]"
+                    );
+                    assert!(tcl.contains(&add_cmd), "missing `{add_cmd}` in:\n{tcl}");
+                    assert!(tcl.contains(&set_cmd), "missing `{set_cmd}` in:\n{tcl}");
+                }
+                let ip = inv.cwd.as_ref().expect("scratch cwd").join("tmp_ip_dir");
+                fs_err::create_dir_all(ip.join("hdl")).expect("IP hdl");
+                fs_err::write(ip.join("component.xml"), "<component/>").expect("component");
+                Ok(tapa_xilinx::ToolOutput::default())
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let rtl_dir = dir.path().join("rtl");
+        fs_err::create_dir_all(&rtl_dir).expect("create rtl dir");
+        fs_err::write(
+            rtl_dir.join("Top.v"),
+            concat!(
+                "module Top (\n",
+                "  input wire ap_clk,\n",
+                "  input wire ap_rst_n,\n",
+                "  output wire m_axi_ro_ARVALID,\n",
+                "  input wire [511:0] m_axi_ro_RDATA,\n",
+                "  output wire m_axi_wo_AWVALID,\n",
+                "  output wire [255:0] m_axi_wo_WDATA,\n",
+                "  input wire m_axi_wo_BVALID,\n",
+                "  output wire m_axi_rw_ARVALID,\n",
+                "  input wire [31:0] m_axi_rw_RDATA,\n",
+                "  output wire m_axi_rw_AWVALID,\n",
+                "  output wire [31:0] m_axi_rw_WDATA\n",
+                ");\n",
+                "endmodule\n",
+            ),
+        )
+        .expect("write Top.v");
+
+        let mut state = packaging_state();
+        state.flow.part_num = Some("xcv80-lsva4737-2MHP-e-S".into());
+        state.flow.clock_period = Some(tapa_ir::ClockPeriod::from_nanoseconds_str("4.0").unwrap());
+        let proto = state.graph.tasks["Top"].ports[0].clone();
+        let make_port = |name: &str, width: u32| tapa_ir::Port {
+            name: name.into(),
+            cat: tapa_ir::ArgCategory::Mmap,
+            ctype: "int*".into(),
+            width,
+            ..proto.clone()
+        };
+        state.graph.tasks.get_mut("Top").unwrap().ports = vec![
+            make_port("ro", 512),
+            make_port("wo", 256),
+            make_port("rw", 32),
+        ];
+
+        let inputs = prepare_package_inputs(&state, &rtl_dir, &dir.path().join("Top.xo"), None)
+            .expect("prepare package inputs");
+        let find_mode = |iface: &str| {
+            inputs
+                .m_axi_params
+                .iter()
+                .find(|(name, _)| name == iface)
+                .and_then(|(_, params)| {
+                    params
+                        .iter()
+                        .find(|(k, _)| k == "READ_WRITE_MODE")
+                        .map(|(_, v)| v.as_str())
+                })
+        };
+        assert_eq!(find_mode("ro"), Some("READ_ONLY"));
+        assert_eq!(find_mode("wo"), Some("WRITE_ONLY"));
+        assert_eq!(find_mode("rw"), Some("READ_WRITE"));
+
+        let ip_out = dir.path().join("ip_out");
+        pack_ip(&InspectTclRunner, &inputs, &crate::util::utf8(&ip_out))
+            .expect("pack_ip renders expected READ_WRITE_MODE Tcl");
     }
 }

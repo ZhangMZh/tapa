@@ -40,32 +40,12 @@ module AsyncTop #(
   input wire m_axi_mem_ARREADY,
   output wire [2:0] m_axi_mem_ARSIZE,
   output wire m_axi_mem_ARVALID,
-  output wire [63:0] m_axi_mem_AWADDR,
-  output wire [1:0] m_axi_mem_AWBURST,
-  output wire [3:0] m_axi_mem_AWCACHE,
-  output wire m_axi_mem_AWID,
-  output wire [7:0] m_axi_mem_AWLEN,
-  output wire m_axi_mem_AWLOCK,
-  output wire [2:0] m_axi_mem_AWPROT,
-  output wire [3:0] m_axi_mem_AWQOS,
-  input wire m_axi_mem_AWREADY,
-  output wire [2:0] m_axi_mem_AWSIZE,
-  output wire m_axi_mem_AWVALID,
-  input wire m_axi_mem_BID,
-  output wire m_axi_mem_BREADY,
-  input wire [1:0] m_axi_mem_BRESP,
-  input wire m_axi_mem_BVALID,
   input wire [31:0] m_axi_mem_RDATA,
   input wire m_axi_mem_RID,
   input wire m_axi_mem_RLAST,
   output wire m_axi_mem_RREADY,
   input wire [1:0] m_axi_mem_RRESP,
-  input wire m_axi_mem_RVALID,
-  output wire [31:0] m_axi_mem_WDATA,
-  output wire m_axi_mem_WLAST,
-  input wire m_axi_mem_WREADY,
-  output wire [3:0] m_axi_mem_WSTRB,
-  output wire m_axi_mem_WVALID
+  input wire m_axi_mem_RVALID
 );
 
 wire ap_rst;
@@ -108,26 +88,26 @@ async_mmap #(
 ) mem__m_axi (
   .clk(ap_clk),
   .rst(ap_rst),
-  .m_axi_AWADDR(m_axi_mem_AWADDR),
-  .m_axi_AWBURST(m_axi_mem_AWBURST),
+  .m_axi_AWADDR(),
+  .m_axi_AWBURST(),
   .m_axi_AWCACHE(),
-  .m_axi_AWID(m_axi_mem_AWID),
-  .m_axi_AWLEN(m_axi_mem_AWLEN),
+  .m_axi_AWID(),
+  .m_axi_AWLEN(),
   .m_axi_AWLOCK(),
   .m_axi_AWPROT(),
   .m_axi_AWQOS(),
-  .m_axi_AWREADY(m_axi_mem_AWREADY),
-  .m_axi_AWSIZE(m_axi_mem_AWSIZE),
-  .m_axi_AWVALID(m_axi_mem_AWVALID),
-  .m_axi_WDATA(m_axi_mem_WDATA),
-  .m_axi_WLAST(m_axi_mem_WLAST),
-  .m_axi_WREADY(m_axi_mem_WREADY),
-  .m_axi_WSTRB(m_axi_mem_WSTRB),
-  .m_axi_WVALID(m_axi_mem_WVALID),
-  .m_axi_BID(m_axi_mem_BID),
-  .m_axi_BREADY(m_axi_mem_BREADY),
-  .m_axi_BRESP(m_axi_mem_BRESP),
-  .m_axi_BVALID(m_axi_mem_BVALID),
+  .m_axi_AWREADY(1'd0),
+  .m_axi_AWSIZE(),
+  .m_axi_AWVALID(),
+  .m_axi_WDATA(),
+  .m_axi_WLAST(),
+  .m_axi_WREADY(1'd0),
+  .m_axi_WSTRB(),
+  .m_axi_WVALID(),
+  .m_axi_BID(1'd0),
+  .m_axi_BREADY(),
+  .m_axi_BRESP(2'd0),
+  .m_axi_BVALID(1'd0),
   .m_axi_ARADDR(m_axi_mem_ARADDR),
   .m_axi_ARBURST(m_axi_mem_ARBURST),
   .m_axi_ARCACHE(),
@@ -239,10 +219,6 @@ AsyncTop_control_s_axi #(
 );
 
 assign ap_rst = !ap_rst_n;
-assign m_axi_mem_AWLOCK = 1'b0;
-assign m_axi_mem_AWCACHE = 4'b0011;
-assign m_axi_mem_AWPROT = 3'b000;
-assign m_axi_mem_AWQOS = 4'b0000;
 assign m_axi_mem_ARLOCK = 1'b0;
 assign m_axi_mem_ARCACHE = 4'b0011;
 assign m_axi_mem_ARPROT = 3'b000;

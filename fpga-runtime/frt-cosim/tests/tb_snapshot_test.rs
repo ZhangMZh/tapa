@@ -719,3 +719,168 @@ fn xsim_tcl_includes_xci_tcl_and_legacy_elab_property() {
     assert!(tcl.contains("set_property -name {xelab.more_options}"));
     assert!(tcl.contains("set_property -name {xsim.simulate.wdb}"));
 }
+
+#[test]
+fn one_way_m_axi_duts_bind_only_present_directions() {
+    use frt_cosim::tb::xsim::{XsimOptions, XsimTbGenerator};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let read_only_rtl = tmp.path().join("ro.v");
+    std::fs::write(
+        &read_only_rtl,
+        concat!(
+            "module ro (\n",
+            "  input ap_clk,\n",
+            "  input ap_rst_n,\n",
+            "  output m_axi_a_ARVALID,\n",
+            "  input m_axi_a_ARREADY,\n",
+            "  output [63:0] m_axi_a_ARADDR,\n",
+            "  output [0:0] m_axi_a_ARID,\n",
+            "  output [7:0] m_axi_a_ARLEN,\n",
+            "  output [2:0] m_axi_a_ARSIZE,\n",
+            "  output [1:0] m_axi_a_ARBURST,\n",
+            "  output [0:0] m_axi_a_ARLOCK,\n",
+            "  output [3:0] m_axi_a_ARCACHE,\n",
+            "  output [2:0] m_axi_a_ARPROT,\n",
+            "  output [3:0] m_axi_a_ARQOS,\n",
+            "  input m_axi_a_RVALID,\n",
+            "  output m_axi_a_RREADY,\n",
+            "  input [31:0] m_axi_a_RDATA,\n",
+            "  input m_axi_a_RLAST,\n",
+            "  input [0:0] m_axi_a_RID,\n",
+            "  input [1:0] m_axi_a_RRESP\n",
+            ");\n",
+            "endmodule\n",
+        ),
+    )
+    .expect("write ro.v");
+    let write_only_rtl = tmp.path().join("wo.v");
+    std::fs::write(
+        &write_only_rtl,
+        concat!(
+            "module wo (\n",
+            "  input ap_clk,\n",
+            "  input ap_rst_n,\n",
+            "  output m_axi_a_AWVALID,\n",
+            "  input m_axi_a_AWREADY,\n",
+            "  output [63:0] m_axi_a_AWADDR,\n",
+            "  output [1:0] m_axi_a_AWID,\n",
+            "  output [7:0] m_axi_a_AWLEN,\n",
+            "  output [2:0] m_axi_a_AWSIZE,\n",
+            "  output [1:0] m_axi_a_AWBURST,\n",
+            "  output [1:0] m_axi_a_AWLOCK,\n",
+            "  output [3:0] m_axi_a_AWCACHE,\n",
+            "  output [2:0] m_axi_a_AWPROT,\n",
+            "  output [3:0] m_axi_a_AWQOS,\n",
+            "  output m_axi_a_WVALID,\n",
+            "  input m_axi_a_WREADY,\n",
+            "  output [31:0] m_axi_a_WDATA,\n",
+            "  output [3:0] m_axi_a_WSTRB,\n",
+            "  output m_axi_a_WLAST,\n",
+            "  input m_axi_a_BVALID,\n",
+            "  output m_axi_a_BREADY,\n",
+            "  input [1:0] m_axi_a_BRESP,\n",
+            "  input [1:0] m_axi_a_BID\n",
+            ");\n",
+            "endmodule\n",
+        ),
+    )
+    .expect("write wo.v");
+
+    let make_spec = |top_name: &str, rtl: std::path::PathBuf| KernelSpec {
+        top_name: top_name.into(),
+        mode: Mode::Vitis,
+        part_num: Some("xc7a100tcsg324-1".into()),
+        verilog_files: vec![rtl],
+        tcl_files: vec![],
+        xci_files: vec![],
+        scalar_register_map: HashMap::from([("a".into(), 0x10u32)]),
+        inlined: Vec::new(),
+        memories: Vec::new(),
+        rings: Vec::new(),
+        args: vec![ArgSpec {
+            name: "a".into(),
+            id: 0,
+            kind: ArgKind::Mmap {
+                data_width: 32,
+                addr_width: 64,
+            },
+        }],
+    };
+    let base_addrs = HashMap::from([("a".into(), 0x1000_0000u64)]);
+    let scalar_vals = HashMap::new();
+
+    let read_spec = make_spec("ro", read_only_rtl);
+    let read_verilator = VerilatorTbGenerator::new(&read_spec, &base_addrs, &scalar_vals)
+        .render_tb()
+        .expect("render ro verilator");
+    assert!(
+        read_verilator.contains("m_axi_a_ARVALID"),
+        "{read_verilator}"
+    );
+    assert!(read_verilator.contains("rd_q_a"), "{read_verilator}");
+    assert!(!read_verilator.contains("m_axi_a_AW"), "{read_verilator}");
+    assert!(!read_verilator.contains("m_axi_a_W"), "{read_verilator}");
+    assert!(!read_verilator.contains("m_axi_a_B"), "{read_verilator}");
+    assert!(!read_verilator.contains("wr_q_a"), "{read_verilator}");
+
+    let read_xsim = XsimTbGenerator::new(
+        &read_spec,
+        std::path::Path::new("/path/to/frt_dpi_xsim.so"),
+        &base_addrs,
+        &scalar_vals,
+        "xc7a100tcsg324-1",
+        XsimOptions::default(),
+    )
+    .render_tb()
+    .expect("render ro xsim");
+    assert!(
+        read_xsim.contains(".m_axi_a_ARVALID(m_axi_a_ARVALID)"),
+        "{read_xsim}"
+    );
+    assert!(read_xsim.contains("axi_a_rd_q"), "{read_xsim}");
+    assert!(!read_xsim.contains("m_axi_a_AW"), "{read_xsim}");
+    assert!(!read_xsim.contains("m_axi_a_W"), "{read_xsim}");
+    assert!(!read_xsim.contains("m_axi_a_B"), "{read_xsim}");
+    assert!(!read_xsim.contains("axi_a_wr_q"), "{read_xsim}");
+
+    let write_spec = make_spec("wo", write_only_rtl);
+    let write_verilator = VerilatorTbGenerator::new(&write_spec, &base_addrs, &scalar_vals)
+        .render_tb()
+        .expect("render wo verilator");
+    assert!(
+        write_verilator.contains("m_axi_a_AWVALID"),
+        "{write_verilator}"
+    );
+    assert!(write_verilator.contains("wr_q_a"), "{write_verilator}");
+    assert!(!write_verilator.contains("m_axi_a_AR"), "{write_verilator}");
+    assert!(!write_verilator.contains("m_axi_a_R"), "{write_verilator}");
+    assert!(!write_verilator.contains("rd_q_a"), "{write_verilator}");
+
+    let write_xsim = XsimTbGenerator::new(
+        &write_spec,
+        std::path::Path::new("/path/to/frt_dpi_xsim.so"),
+        &base_addrs,
+        &scalar_vals,
+        "xc7a100tcsg324-1",
+        XsimOptions::default(),
+    )
+    .render_tb()
+    .expect("render wo xsim");
+    assert!(
+        write_xsim.contains(".m_axi_a_AWVALID(m_axi_a_AWVALID)"),
+        "{write_xsim}"
+    );
+    assert!(
+        write_xsim.contains("wire [1:0] m_axi_a_AWID;"),
+        "{write_xsim}"
+    );
+    assert!(
+        write_xsim.contains("wire [1:0] m_axi_a_AWLOCK;"),
+        "{write_xsim}"
+    );
+    assert!(write_xsim.contains("axi_a_wr_q"), "{write_xsim}");
+    assert!(!write_xsim.contains("m_axi_a_AR"), "{write_xsim}");
+    assert!(!write_xsim.contains("m_axi_a_R"), "{write_xsim}");
+    assert!(!write_xsim.contains("axi_a_rd_q"), "{write_xsim}");
+}

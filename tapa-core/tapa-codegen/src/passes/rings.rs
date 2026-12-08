@@ -93,7 +93,18 @@ pub(super) fn instantiate_rings(
             continue;
         };
         let name = sanitize_array_name(&ring.port);
-        super::m_axi::add_m_axi_ports(mm, &ring.port, width, AXI_ADDR_WIDTH);
+        let directions = EnabledAxiDirections {
+            read: ring.input,
+            write: !ring.input,
+        };
+        super::m_axi::add_m_axi_ports_with_directions(
+            mm,
+            &ring.port,
+            width,
+            AXI_ADDR_WIDTH,
+            AXI_ID_WIDTH,
+            directions,
+        );
         let bridge = format!("{name}_ring");
         let tags = async_mmap::one_way_tags(ring.input);
         let request_width = AXI_ADDR_WIDTH + LEN_WIDTH;
@@ -103,12 +114,8 @@ pub(super) fn instantiate_rings(
             &bridge,
             &format!("{bridge}_mmap"),
             &m_axi,
-            &m_axi,
             &tags,
-            EnabledAxiDirections {
-                read: ring.input,
-                write: !ring.input,
-            },
+            directions,
             width,
             request_width,
             true,

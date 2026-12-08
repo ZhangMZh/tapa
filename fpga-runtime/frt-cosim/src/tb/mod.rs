@@ -385,19 +385,53 @@ pub(crate) struct MmapArg {
     pub base_addr: u64,
     pub reg_offset_lo: u32,
     pub reg_offset_hi: u32,
-    /// ARID width the packaged RTL declares. Only xsim declares the AXI
+    /// ARID/AWID width the packaged RTL declares. Only xsim declares the AXI
     /// signals itself and so needs it; Verilator leaves it zero.
     pub id_width: usize,
     /// ARLOCK/AWLOCK width the packaged RTL declares. AXI4 uses one bit while
     /// older AXI3 modules use two; only xsim needs to mirror it.
     pub lock_width: usize,
+    /// Whether the DUT exposes the read channels (`AR`/`R`) for this port.
+    pub has_read: bool,
+    /// Whether the DUT exposes the write channels (`AW`/`W`/`B`) for this port.
+    pub has_write: bool,
+}
+
+/// Probe the packaged DUT module (falling back to all Verilog files when the
+/// top module header is absent) for `m_axi_<arg_name>_<suffix>`, checking both
+/// raw/escaped and bracket-collapsed array spellings.
+pub(super) fn detect_axi_port(
+    verilog_contents: &[String],
+    top_name: &str,
+    arg_name: &str,
+    suffix: &str,
+) -> Option<usize> {
+    let top_file = names::top_module_contents(verilog_contents, top_name);
+    let scope = if top_file.is_empty() {
+        verilog_contents
+    } else {
+        top_file
+    };
+    let raw = names::escape_verilog_identifier(&format!("m_axi_{arg_name}_{suffix}"));
+    if let Some(width) = port_declaration(scope, &raw) {
+        return Some(width);
+    }
+    let sanitized = tapa_ir::port::sanitize_array_name(arg_name);
+    if sanitized != arg_name {
+        let escaped = names::escape_verilog_identifier(&format!("m_axi_{sanitized}_{suffix}"));
+        if let Some(width) = port_declaration(scope, &escaped) {
+            return Some(width);
+        }
+    }
+    None
 }
 
 /// The shared `MmapArg` fields for one spec arg: naming, the direct-offset
-/// port probe, the byte width, the base address. Each backend overlays its
-/// extras (xsim's AXI id/lock widths).
+/// port probe, the byte width, the base address, and present AXI directions.
+/// Each backend overlays its extras (xsim's AXI id/lock widths).
 pub(super) fn mmap_arg_from_spec(
     naming: Naming,
+    top_name: &str,
     arg: &ArgSpec,
     verilog_contents: &[String],
     base_addresses: &HashMap<String, u64>,
@@ -408,14 +442,24 @@ pub(super) fn mmap_arg_from_spec(
         ArgKind::Scalar { .. } | ArgKind::Stream { .. } => unreachable!(),
     };
     let offset_port = direct_offset_port_name(verilog_contents, &arg.name);
-    MmapArg::new(
+    let read_present = detect_axi_port(verilog_contents, top_name, &arg.name, "ARVALID").is_some();
+    let write_present = detect_axi_port(verilog_contents, top_name, &arg.name, "AWVALID").is_some();
+    let (has_read, has_write) = if !read_present && !write_present {
+        (true, true)
+    } else {
+        (read_present, write_present)
+    };
+    let mut mmap_arg = MmapArg::new(
         naming,
         &arg.name,
         &offset_port,
         (data_width as usize).div_ceil(8),
         base_addresses.get(&arg.name).copied().unwrap_or(0),
         reg_offset,
-    )
+    );
+    mmap_arg.has_read = has_read;
+    mmap_arg.has_write = has_write;
+    mmap_arg
 }
 
 impl MmapArg {
@@ -438,6 +482,8 @@ impl MmapArg {
             reg_offset_hi: reg_offset_lo + 4,
             id_width: 0,
             lock_width: 0,
+            has_read: true,
+            has_write: true,
         }
     }
 }

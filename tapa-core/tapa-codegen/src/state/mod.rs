@@ -5,6 +5,6 @@
 //! `views` hosts the narrowed per-concern borrow views the pass pipeline
 //! consumes (see [`crate::passes`]).
 
-mod mmap;
+pub mod mmap;
 pub mod rtl_state;
 pub mod views;

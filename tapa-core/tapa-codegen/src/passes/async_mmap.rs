@@ -7,8 +7,9 @@
 use std::collections::BTreeSet;
 
 use tapa_protocol::{
-    m_axi_channel, m_axi_compact_suffixes, AxiWidth, AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK,
-    ISTREAM_SUFFIXES, M_AXI_PREFIX, OSTREAM_SUFFIXES, STREAM_DATA_SUFFIXES,
+    m_axi_channel, m_axi_compact_suffixes, AxiDirections, AxiWidth, PortDir, AXI_ADDR_WIDTH,
+    AXI_ID_WIDTH, HANDSHAKE_CLK, ISTREAM_SUFFIXES, M_AXI_PREFIX, OSTREAM_SUFFIXES,
+    STREAM_DATA_SUFFIXES,
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::sanitize_array_name;
@@ -26,11 +27,7 @@ const WRITE_RESP: &str = "write_resp";
 const TAGS: &[&str] = &[READ_ADDR, READ_DATA, WRITE_ADDR, WRITE_DATA, WRITE_RESP];
 
 /// AXI directions that survive synthesis in one FIFO-style async mmap leaf.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EnabledAxiDirections {
-    pub read: bool,
-    pub write: bool,
-}
+pub type EnabledAxiDirections = AxiDirections;
 
 fn tag_suffixes(tag: &str) -> &'static [&'static str] {
     match tag {
@@ -263,13 +260,12 @@ pub fn add_bridge_signals(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "bridge wiring keeps the active and inactive AXI paths explicit"
+    reason = "bridge wiring keeps the active AXI path and protocol widths explicit"
 )]
 pub fn build_bridge_instance(
     bridge_base: &str,
     instance_name: &str,
     active_m_axi_prefix: &str,
-    inactive_m_axi_prefix: &str,
     active_tags: &BTreeSet<&'static str>,
     enabled: EnabledAxiDirections,
     data_width: u32,
@@ -313,31 +309,31 @@ pub fn build_bridge_instance(
         PortArg::new("rst", reset),
     ];
 
+    let wire_directions = enabled.non_empty();
     for channel in ["AW", "W", "B", "AR", "R"] {
-        let channel_enabled = match channel {
-            "AR" | "R" => enabled.read,
-            "AW" | "W" | "B" => enabled.write,
-            _ => unreachable!("known AXI channel"),
-        };
-        let channel_prefix = if channel_enabled {
-            active_m_axi_prefix
-        } else {
-            inactive_m_axi_prefix
-        };
+        let channel_enabled = wire_directions.allows_channel(channel);
         if let Some(info) = m_axi_channel(channel) {
             for port in info.ports {
                 let suffix = port.suffix;
-                let wire = Expr::ident(format!("{channel_prefix}{suffix}"));
-                let connection = if !(port.is_compact || connect_optional_axi_ports) {
+                let connection = if !channel_enabled {
+                    match port.direction {
+                        PortDir::Output => Expr::lit(""),
+                        PortDir::Input => {
+                            Expr::int_const(port.width(data_width, AXI_ADDR_WIDTH, AXI_ID_WIDTH), 0)
+                        }
+                    }
+                } else if !(port.is_compact || connect_optional_axi_ports) {
                     Expr::lit("")
-                } else if matches!(port.width_rule(), AxiWidth::Id) && wire_id_width > AXI_ID_WIDTH
-                {
-                    // The bridge's IDs are `AXI_ID_WIDTH` bits: a crossbar
-                    // slave's wider ID wires take them in their low bits,
-                    // and the crossbar's ID padding drives the rest.
-                    Expr::range(wire, Expr::int(u64::from(AXI_ID_WIDTH - 1)), Expr::int(0))
                 } else {
-                    wire
+                    let wire = Expr::ident(format!("{active_m_axi_prefix}{suffix}"));
+                    if matches!(port.width_rule(), AxiWidth::Id) && wire_id_width > AXI_ID_WIDTH {
+                        // The bridge's IDs are `AXI_ID_WIDTH` bits: a crossbar
+                        // slave's wider ID wires take them in their low bits,
+                        // and the crossbar's ID padding drives the rest.
+                        Expr::range(wire, Expr::int(u64::from(AXI_ID_WIDTH - 1)), Expr::int(0))
+                    } else {
+                        wire
+                    }
                 };
                 ports.push(PortArg::new(format!("m_axi{suffix}"), connection));
             }
@@ -553,7 +549,6 @@ mod tests {
             "chan",
             "chan__m_axi",
             "m_axi_chan",
-            "m_axi_chan",
             &tags,
             EnabledAxiDirections {
                 read: true,
@@ -595,7 +590,6 @@ mod tests {
             "chan",
             "chan__m_axi",
             "__tapa_axi_chan_child",
-            "m_axi_chan",
             &tags,
             EnabledAxiDirections {
                 read: true,
@@ -620,14 +614,17 @@ mod tests {
             text.contains(".m_axi_ARADDR(__tapa_axi_chan_child_ARADDR)"),
             "got:\n{text}"
         );
-        assert!(
-            text.contains(".m_axi_AWADDR(m_axi_chan_AWADDR)"),
-            "got:\n{text}"
-        );
+        assert!(text.contains(".m_axi_AWADDR()"), "got:\n{text}");
+        assert!(text.contains(".m_axi_AWREADY(1'd0)"), "got:\n{text}");
+        assert!(text.contains(".m_axi_BRESP(2'd0)"), "got:\n{text}");
         assert!(text.contains(".m_axi_ARLOCK()"), "got:\n{text}");
         assert!(
             !text.contains("__tapa_axi_chan_child_ARLOCK"),
             "routed optional outputs must not create implicit wires:\n{text}"
+        );
+        assert!(
+            !text.contains("m_axi_chan_AW"),
+            "disabled write channels must terminate locally:\n{text}"
         );
     }
 

@@ -1944,15 +1944,24 @@ fn test_generate_rtl_parent_crossbar_zero_extends_narrow_child_ids() {
 /// crossbar's padding drives the upper ones.
 #[test]
 fn test_generate_rtl_parent_crossbar_slices_async_mmap_bridge_ids() {
+    let rw_async_copy_src = ASYNC_COPY_MODULE_SRC
+        .replace("= 1'b0;", "= 1'b1;")
+        .replace("module copy (", "module rw_copy (");
     let top = task("top", "upper", |t| {
         t["ports"] =
             serde_json::json!([{"cat": "mmap", "name": "mem", "type": "Elem*", "width": 512}]);
         t["tasks"] = serde_json::json!({
             "copy": [{"args": {"mem": {"arg": "mem", "cat": "async_mmap"}}}],
+            "rw_copy": [{"args": {"mem": {"arg": "mem", "cat": "async_mmap"}}}],
             "mid": [{"args": {"data": {"arg": "mem", "cat": "mmap"}}}]
         });
     });
     let copy = task("copy", "lower", |t| {
+        t["ports"] = serde_json::json!([
+            {"cat": "async_mmap", "name": "mem", "type": "Elem*", "width": 512}
+        ]);
+    });
+    let rw_copy = task("rw_copy", "lower", |t| {
         t["ports"] = serde_json::json!([
             {"cat": "async_mmap", "name": "mem", "type": "Elem*", "width": 512}
         ]);
@@ -1964,7 +1973,12 @@ fn test_generate_rtl_parent_crossbar_slices_async_mmap_bridge_ids() {
     let prog = design(
         "top",
         "xilinx-hls",
-        &[("top", top), ("copy", copy), ("mid", mid)],
+        &[
+            ("top", top),
+            ("copy", copy),
+            ("rw_copy", rw_copy),
+            ("mid", mid),
+        ],
     );
 
     let manifest = run_manifest(
@@ -1973,6 +1987,7 @@ fn test_generate_rtl_parent_crossbar_slices_async_mmap_bridge_ids() {
         &[
             ("top", &handshake_module_src("top")),
             ("copy", ASYNC_COPY_MODULE_SRC),
+            ("rw_copy", &rw_async_copy_src),
             ("mid", &wide_axi_id_module_src("mid")),
         ],
     );
@@ -1982,12 +1997,23 @@ fn test_generate_rtl_parent_crossbar_slices_async_mmap_bridge_ids() {
         &[
             "wire [1:0] m_axi_mem_s0_ARID;",
             ".m_axi_ARID(m_axi_mem_s0_ARID[0:0])",
-            ".m_axi_AWID(m_axi_mem_s0_AWID[0:0])",
-            ".m_axi_BID(m_axi_mem_s0_BID[0:0])",
             ".m_axi_RID(m_axi_mem_s0_RID[0:0])",
             "assign m_axi_mem_s0_ARID[1:1] = 1'd0;",
+            ".s00_AWVALID(1'd0)",
+            ".s00_WVALID(1'd0)",
+            ".s00_BREADY(1'd0)",
+            ".s00_AWREADY()",
+            ".m_axi_ARID(m_axi_mem_s2_ARID[0:0])",
+            ".m_axi_AWID(m_axi_mem_s2_AWID[0:0])",
+            ".m_axi_BID(m_axi_mem_s2_BID[0:0])",
+            ".m_axi_RID(m_axi_mem_s2_RID[0:0])",
+            "assign m_axi_mem_s2_AWID[1:1] = 1'd0;",
         ],
-        &[".m_axi_ARID(m_axi_mem_s0_ARID)"],
+        &[
+            ".m_axi_ARID(m_axi_mem_s0_ARID)",
+            "m_axi_mem_s0_AWID",
+            "m_axi_mem_s0_BID",
+        ],
     );
 }
 
@@ -2422,6 +2448,9 @@ fn test_generate_rtl_pipelines_only_enabled_async_mmap_channels() {
             "__tapa_axi_chan_0_aw",
             "__tapa_axi_chan_0_w",
             "__tapa_axi_chan_0_b",
+            "m_axi_chan_0_AW",
+            "m_axi_chan_0_W",
+            "m_axi_chan_0_B",
         ],
     );
     check(
@@ -2432,7 +2461,12 @@ fn test_generate_rtl_pipelines_only_enabled_async_mmap_channels() {
             ".rst(!__tapa_control_copy_0__reset_n)",
             ".ap_rst_n(__tapa_control_copy_0__reset_n)",
             ".m_axi_ARADDR(__tapa_axi_chan_0_child_ARADDR)",
-            ".m_axi_AWADDR(m_axi_chan_0_AWADDR)",
+            ".m_axi_AWADDR()",
+            ".m_axi_AWREADY(1'd0)",
+            ".m_axi_WREADY(1'd0)",
+            ".m_axi_BID(1'd0)",
+            ".m_axi_BRESP(2'd0)",
+            ".m_axi_BVALID(1'd0)",
             ".m_axi_ARLOCK()",
             ".m_axi_AWLOCK()",
         ],
@@ -2450,17 +2484,117 @@ fn test_generate_rtl_pipelines_only_enabled_async_mmap_channels() {
             "assign m_axi_chan_0_ARCACHE = 4'b0011",
             "assign m_axi_chan_0_ARPROT = 3'b000",
             "assign m_axi_chan_0_ARQOS = 4'b0000",
-            "assign m_axi_chan_0_AWCACHE = 4'b0011",
         ],
-        &[],
+        &["assign m_axi_chan_0_AW"],
     );
-    // One driver for each optional address output, routed channel or not.
-    for channel in ["AR", "AW"] {
-        for signal in ["LOCK", "CACHE", "PROT", "QOS"] {
-            let assign = format!("assign m_axi_chan_0_{channel}{signal} =");
-            assert_eq!(top_v.matches(&assign).count(), 1, "{assign}\n{top_v}");
-        }
+    for signal in ["LOCK", "CACHE", "PROT", "QOS"] {
+        let assign = format!("assign m_axi_chan_0_AR{signal} =");
+        assert_eq!(top_v.matches(&assign).count(), 1, "{assign}\n{top_v}");
     }
+}
+
+#[test]
+fn test_generate_rtl_prunes_disabled_channels_on_const_and_shared_read_only_mmaps() {
+    let sync_reader = task("sync_reader", "lower", |t| {
+        t["ports"] = serde_json::json!([
+            {"cat": "mmap", "name": "src", "type": "const float*", "width": 32}
+        ]);
+    });
+    let async_reader = task("async_reader", "lower", |t| {
+        t["ports"] = serde_json::json!([
+            {"cat": "async_mmap", "name": "mem", "type": "const Elem*", "width": 512}
+        ]);
+    });
+    let top = task("top", "upper", |t| {
+        t["ports"] = serde_json::json!([
+            {"cat": "mmap", "name": "in_vec", "type": "const float*", "width": 32},
+            {"cat": "mmap", "name": "shared_ro", "type": "const Elem*", "width": 512}
+        ]);
+        t["tasks"] = serde_json::json!({
+            "sync_reader": [{"args": {"src": {"arg": "in_vec", "cat": "mmap"}}}],
+            "async_reader": [
+                {"args": {"mem": {"arg": "shared_ro", "cat": "async_mmap"}}},
+                {"args": {"mem": {"arg": "shared_ro", "cat": "async_mmap"}}}
+            ]
+        });
+    });
+    let prog = design(
+        "top",
+        "xilinx-hls",
+        &[
+            ("top", top),
+            ("sync_reader", sync_reader),
+            ("async_reader", async_reader),
+        ],
+    );
+    let async_src = ASYNC_COPY_MODULE_SRC.replace("module copy (", "module async_reader (");
+    let sync_src = "\
+        module sync_reader (\n\
+          input wire ap_clk,\n\
+          input wire ap_rst_n,\n\
+          input wire ap_start,\n\
+          output wire ap_done,\n\
+          output wire ap_idle,\n\
+          output wire ap_ready,\n\
+          input wire [63:0] src_offset,\n\
+          output wire [63:0] m_axi_src_ARADDR,\n\
+          output wire [1:0] m_axi_src_ARBURST,\n\
+          output wire [0:0] m_axi_src_ARID,\n\
+          output wire [7:0] m_axi_src_ARLEN,\n\
+          input wire m_axi_src_ARREADY,\n\
+          output wire [2:0] m_axi_src_ARSIZE,\n\
+          output wire m_axi_src_ARVALID,\n\
+          input wire [31:0] m_axi_src_RDATA,\n\
+          input wire [0:0] m_axi_src_RID,\n\
+          input wire m_axi_src_RLAST,\n\
+          output wire m_axi_src_RREADY,\n\
+          input wire [1:0] m_axi_src_RRESP,\n\
+          input wire m_axi_src_RVALID,\n\
+          output wire [63:0] m_axi_src_AWADDR,\n\
+          output wire m_axi_src_AWVALID,\n\
+          input wire m_axi_src_AWREADY,\n\
+          output wire [31:0] m_axi_src_WDATA,\n\
+          output wire m_axi_src_WVALID,\n\
+          input wire m_axi_src_WREADY,\n\
+          input wire [0:0] m_axi_src_BID,\n\
+          input wire [1:0] m_axi_src_BRESP,\n\
+          input wire m_axi_src_BVALID,\n\
+          output wire m_axi_src_BREADY\n\
+        );\n\
+        endmodule";
+    let manifest = run_manifest(
+        prog,
+        &["top"],
+        &[("sync_reader", sync_src), ("async_reader", &async_src)],
+    );
+    let top_v = rtl_file(&manifest, "top.v");
+    check(
+        top_v,
+        &[
+            ".m_axi_src_ARADDR(m_axi_in_vec_ARADDR)",
+            ".m_axi_src_AWADDR()",
+            ".m_axi_src_AWREADY(1'd0)",
+            ".m_axi_src_WREADY(1'd0)",
+            ".m_axi_src_BID(1'd0)",
+            ".m_axi_src_BRESP(2'd0)",
+            ".m_axi_src_BVALID(1'd0)",
+            ".ENABLE_WRITE(0)",
+            ".m00_ARADDR(m_axi_shared_ro_ARADDR)",
+            ".m00_AWADDR()",
+            ".m00_AWREADY(1'd0)",
+            ".m00_BID(2'd0)",
+            ".m00_BRESP(2'd0)",
+            ".m00_BVALID(1'd0)",
+        ],
+        &[
+            "m_axi_in_vec_AW",
+            "m_axi_in_vec_W",
+            "m_axi_in_vec_B",
+            "m_axi_shared_ro_AW",
+            "m_axi_shared_ro_W",
+            "m_axi_shared_ro_B",
+        ],
+    );
 }
 
 #[test]

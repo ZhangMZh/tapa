@@ -94,15 +94,36 @@ impl<'a> XsimTbGenerator<'a> {
             self.scalar_values,
             verilog_contents,
             |arg, offset| MmapArg {
-                id_width: detect_axi_port_width(
+                id_width: ["ARID", "AWID", "RID", "BID"]
+                    .into_iter()
+                    .find_map(|suffix| {
+                        super::detect_axi_port(
+                            verilog_contents,
+                            &self.spec.top_name,
+                            &arg.name,
+                            suffix,
+                        )
+                    })
+                    .unwrap_or(1),
+                lock_width: ["ARLOCK", "AWLOCK"]
+                    .into_iter()
+                    .find_map(|suffix| {
+                        super::detect_axi_port(
+                            verilog_contents,
+                            &self.spec.top_name,
+                            &arg.name,
+                            suffix,
+                        )
+                    })
+                    .unwrap_or(1),
+                ..super::mmap_arg_from_spec(
+                    NAMING,
+                    &self.spec.top_name,
+                    arg,
                     verilog_contents,
-                    &format!("m_axi_{}_ARID", arg.name),
-                ),
-                lock_width: detect_axi_port_width(
-                    verilog_contents,
-                    &format!("m_axi_{}_ARLOCK", arg.name),
-                ),
-                ..super::mmap_arg_from_spec(NAMING, arg, verilog_contents, base_addresses, offset)
+                    base_addresses,
+                    offset,
+                )
             },
             |arg, width, offset, bytes| {
                 ScalarArg::new(NAMING, &arg.name, sv_literal(width, bytes), offset, bytes)
@@ -223,14 +244,6 @@ fn detect_parameter_value(verilog_contents: &[String], name: &str) -> Option<u32
     None
 }
 
-/// Detect a top-level AXI port width, or one for scalar/absent ports.
-/// Scans for the escaped spelling, which is how the packaged RTL declares
-/// an identifier that needs escaping.
-fn detect_axi_port_width(verilog_contents: &[String], port_name: &str) -> usize {
-    crate::tb::port_declaration(verilog_contents, &escape_verilog_identifier(port_name))
-        .unwrap_or(1)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -279,11 +292,26 @@ mod tests {
     fn detects_axi_port_widths() {
         let verilog = vec![concat!(
             "module Top #(parameter C_S_AXI_CONTROL_ADDR_WIDTH = 6) ",
-            "(output [2:0] m_axi_mem_ARID, output m_axi_mem_ARLOCK); endmodule"
+            "(output [2:0] m_axi_mem_ARID, output m_axi_mem_ARLOCK, ",
+            "output [4:0] m_axi_out_AWID, output [1:0] m_axi_out_AWLOCK); endmodule"
         )
         .to_owned()];
-        assert_eq!(detect_axi_port_width(&verilog, "m_axi_mem_ARID"), 3);
-        assert_eq!(detect_axi_port_width(&verilog, "m_axi_mem_ARLOCK"), 1);
+        assert_eq!(
+            super::super::detect_axi_port(&verilog, "Top", "mem", "ARID"),
+            Some(3)
+        );
+        assert_eq!(
+            super::super::detect_axi_port(&verilog, "Top", "mem", "ARLOCK"),
+            Some(1)
+        );
+        assert_eq!(
+            super::super::detect_axi_port(&verilog, "Top", "out", "AWID"),
+            Some(5)
+        );
+        assert_eq!(
+            super::super::detect_axi_port(&verilog, "Top", "out", "AWLOCK"),
+            Some(2)
+        );
         assert_eq!(
             detect_parameter_value(&verilog, "C_S_AXI_CONTROL_ADDR_WIDTH"),
             Some(6)

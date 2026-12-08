@@ -6,9 +6,9 @@
 //! resolution for the protocol channels.
 
 use tapa_ir::task::TaskLevel;
-use tapa_ir::{ArgCategory, AxiChannelWidths, AxiEndpoint, Design};
+use tapa_ir::{ArgCategory, AxiChannelWidths, AxiEndpoint, Design, Port as IrPort};
 use tapa_protocol::{
-    m_axi_channel, m_axi_compact_ports, PortDir, AXI_ADDR_WIDTH, AXI_ID_WIDTH, M_AXI_PREFIX,
+    m_axi_channel, m_axi_compact_ports_for, PortDir, AXI_ADDR_WIDTH, AXI_ID_WIDTH, M_AXI_PREFIX,
 };
 use tapa_rtl::expression::expression_source;
 use tapa_rtl::module::sanitize_array_name;
@@ -16,7 +16,10 @@ use tapa_rtl::port::{Direction, Port as RtlPort};
 use tapa_rtl::VerilogModule;
 
 use crate::error::CodegenError;
-use crate::state::mmap::{resolve_rtl_port_width, rtl_m_axi_id_widths, MMapConnection, MMapSlave};
+use crate::state::mmap::{
+    resolve_rtl_port_width, rtl_compact_m_axi_directions, rtl_m_axi_id_widths,
+    rtl_present_compact_m_axi_directions, MMapConnection, MMapSlave,
+};
 use crate::state::rtl_state::TopologyWithRtl;
 
 /// One child M-AXI interface connected directly to a top-level mmap port.
@@ -73,10 +76,10 @@ impl TopologyWithRtl {
         connection: &MMapConnection,
     ) -> Result<DirectMmapInterface, CodegenError> {
         let qualified_port = format!("{task_name}.{}", connection.arg_name);
-        validate_plain_parent_mmap(task, connection, &qualified_port)?;
+        let parent_read_only = validate_plain_parent_mmap(task, connection, &qualified_port)?;
         let (slave, instance_index, instance) =
             direct_mmap_child_instance(task, connection, &qualified_port)?;
-        let child_category =
+        let (child_category, child_read_only) =
             validate_direct_child_mmap(self.data_design(), instance, slave, &qualified_port)?;
         let module = self.module_map.get(&slave.task).ok_or_else(|| {
             invalid_direct_mmap(
@@ -87,6 +90,7 @@ impl TopologyWithRtl {
         let (id_width, channel_widths, bridge_instance) = catalog_direct_mmap_rtl(
             &module.inner,
             child_category,
+            parent_read_only || child_read_only,
             slave,
             &qualified_port,
             connection.geometry.data_width(),
@@ -113,6 +117,7 @@ impl TopologyWithRtl {
 fn catalog_direct_mmap_rtl(
     module: &VerilogModule,
     child_category: ArgCategory,
+    read_only_type: bool,
     slave: &MMapSlave,
     interface: &str,
     data_width: u32,
@@ -123,11 +128,18 @@ fn catalog_direct_mmap_rtl(
     {
         let rtl_prefix = format!("{M_AXI_PREFIX}{}", sanitize_array_name(&slave.port));
         let id_width = validate_compact_m_axi_ports(module, interface, &rtl_prefix, data_width)?;
-        return Ok((
-            id_width,
-            direct_m_axi_channel_widths(data_width, id_width),
-            None,
-        ));
+        let enabled = rtl_compact_m_axi_directions(Some(module), &rtl_prefix, read_only_type);
+        let mut widths = direct_m_axi_channel_widths(data_width, id_width);
+        if !enabled.read {
+            widths.read_address = 0;
+            widths.read_data = 0;
+        }
+        if !enabled.write {
+            widths.write_address = 0;
+            widths.write_data = 0;
+            widths.write_response = 0;
+        }
+        return Ok((id_width, widths, None));
     }
     debug_assert_eq!(
         child_category,
@@ -145,7 +157,10 @@ fn catalog_direct_mmap_rtl(
             ),
         ));
     }
-    let enabled = crate::passes::async_mmap::enabled_axi_directions(module, &slave.port, &tags);
+    let mut enabled = crate::passes::async_mmap::enabled_axi_directions(module, &slave.port, &tags);
+    if read_only_type {
+        enabled.write = false;
+    }
     let id_width = AXI_ID_WIDTH;
     let mut widths = direct_m_axi_channel_widths(data_width, id_width);
     if !enabled.read {
@@ -168,7 +183,7 @@ fn validate_plain_parent_mmap(
     task: &tapa_ir::Task,
     connection: &MMapConnection,
     interface: &str,
-) -> Result<(), CodegenError> {
+) -> Result<bool, CodegenError> {
     if connection.geometry.is_hmap() {
         return Err(invalid_direct_mmap(
             interface,
@@ -180,7 +195,8 @@ fn validate_plain_parent_mmap(
         .iter()
         .find(|port| port.name == connection.arg_name)
         .ok_or_else(|| invalid_direct_mmap(interface, "has no corresponding parent task port"))?;
-    validate_plain_mmap_category(parent_port.cat, interface, "parent port")
+    validate_plain_mmap_category(parent_port.cat, interface, "parent port")?;
+    Ok(parent_port.is_read_only_mmap())
 }
 
 fn direct_mmap_child_instance<'task, 'connection>(
@@ -226,7 +242,7 @@ fn validate_direct_child_mmap(
     instance: &tapa_ir::TaskInstance,
     slave: &MMapSlave,
     interface: &str,
-) -> Result<ArgCategory, CodegenError> {
+) -> Result<(ArgCategory, bool), CodegenError> {
     let binding = instance.args.get(&slave.port).ok_or_else(|| {
         invalid_direct_mmap(
             interface,
@@ -285,7 +301,7 @@ fn validate_direct_child_mmap(
             ),
         ));
     }
-    Ok(child_port.cat)
+    Ok((child_port.cat, IrPort::is_read_only_mmap(child_port)))
 }
 
 fn validate_plain_mmap_category(
@@ -341,7 +357,8 @@ fn validate_compact_m_axi_ports(
     rtl_prefix: &str,
     data_width: u32,
 ) -> Result<u32, CodegenError> {
-    for entry in m_axi_compact_ports() {
+    let present = rtl_present_compact_m_axi_directions(module, rtl_prefix).non_empty();
+    for entry in m_axi_compact_ports_for(present) {
         let suffix = entry.suffix;
         let port_name = format!("{rtl_prefix}{suffix}");
         let port = module.find_port(&port_name).ok_or_else(|| {
@@ -410,7 +427,7 @@ fn validate_compact_m_axi_ports(
     // Literal or simply parameterized widths are cheap to verify. More complex
     // non-ID expressions remain topology-authoritative; only ID widths must be
     // resolved because they are not represented in the topology.
-    for entry in m_axi_compact_ports() {
+    for entry in m_axi_compact_ports_for(present) {
         let suffix = entry.suffix;
         let port_name = format!("{rtl_prefix}{suffix}");
         let port = module
@@ -513,11 +530,11 @@ mod tests {
     }
 
     fn compact_m_axi_module(data_width: u32, id_width: u32) -> VerilogModule {
-        let names = m_axi_compact_ports()
+        let names = tapa_protocol::m_axi_compact_ports()
             .map(|port| format!("  m_axi_data{}", port.suffix))
             .collect::<Vec<_>>()
             .join(",\n");
-        let declarations = m_axi_compact_ports()
+        let declarations = tapa_protocol::m_axi_compact_ports()
             .map(|port| {
                 let suffix = port.suffix;
                 let direction = match port.direction {
@@ -798,5 +815,61 @@ mod tests {
             .to_string()
             .contains("inconsistent child RTL ID widths"));
         assert!(error.to_string().contains("m_axi_data_RID"));
+    }
+
+    #[test]
+    fn direct_mmap_catalog_zeros_write_channels_for_const_synchronous_mmap() {
+        let mut design = direct_mmap_program(Some("reader"), 1, "mmap", false);
+        design.tasks.get_mut("leaf").unwrap().ports[0].ctype = "const int*".to_owned();
+        let mut state = TopologyWithRtl::new(design);
+        state
+            .attach_module("leaf", compact_m_axi_module(32, 3))
+            .unwrap();
+
+        let interface = state.direct_mmap_interfaces("top").unwrap().remove(0);
+
+        assert_eq!(
+            interface.channel_widths,
+            AxiChannelWidths {
+                read_address: 82,
+                read_data: 40,
+                write_address: 0,
+                write_data: 0,
+                write_response: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn direct_mmap_catalog_accepts_one_way_compact_m_axi_leaf() {
+        let mut state = TopologyWithRtl::new(direct_mmap_program(None, 1, "mmap", false));
+        let mut module = compact_m_axi_module(32, 3);
+        module.ports.retain(|port| {
+            !port.name.starts_with("m_axi_data_AW")
+                && !port.name.starts_with("m_axi_data_W")
+                && !port.name.starts_with("m_axi_data_B")
+        });
+        state.attach_module("leaf", module.clone()).unwrap();
+
+        let interface = state.direct_mmap_interfaces("top").unwrap().remove(0);
+        assert_eq!(interface.id_width, 3);
+        assert_eq!(
+            interface.channel_widths,
+            AxiChannelWidths {
+                read_address: 82,
+                read_data: 40,
+                write_address: 0,
+                write_data: 0,
+                write_response: 0,
+            }
+        );
+
+        module.ports.retain(|port| port.name != "m_axi_data_RVALID");
+        let mut incomplete = TopologyWithRtl::new(direct_mmap_program(None, 1, "mmap", false));
+        incomplete.attach_module("leaf", module).unwrap();
+        let error = incomplete
+            .direct_mmap_interfaces("top")
+            .expect_err("incomplete present read channel must still be rejected");
+        assert!(error.to_string().contains("leaf.m_axi_data_RVALID"));
     }
 }

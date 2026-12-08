@@ -56,7 +56,14 @@ impl<'a> VerilatorTbGenerator<'a> {
             self.scalar_values,
             &verilog_contents,
             |arg, offset| {
-                super::mmap_arg_from_spec(NAMING, arg, &verilog_contents, base_addresses, offset)
+                super::mmap_arg_from_spec(
+                    NAMING,
+                    &self.spec.top_name,
+                    arg,
+                    &verilog_contents,
+                    base_addresses,
+                    offset,
+                )
             },
             |arg, _width, offset, bytes| {
                 ScalarArg::new(
