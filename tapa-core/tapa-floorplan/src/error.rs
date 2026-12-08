@@ -48,6 +48,11 @@ pub enum PlanError {
     /// A shell-control anchor tag appears in more than one device slot.
     #[error("control anchor tag `{tag}` maps to {matches} device slots; expected at most one")]
     ControlTag { tag: &'static str, matches: usize },
+    /// The `P2P_MBOX` shell anchor tag is absent or ambiguous in the selected device.
+    #[error(
+        "P2P mailbox anchor tag `P2P_MBOX` maps to {matches} device slots; expected exactly one"
+    )]
+    P2pMboxTag { matches: usize },
 }
 
 /// Why a floorplan's pblock XDC could not be rendered.

@@ -58,11 +58,48 @@ pub(crate) fn parse_named_clock_timing_summary(report: &str, clock: &str) -> Res
     })
 }
 
-/// Read only setup WNS for a clock whose negative slack must never be
-/// interpreted as a deratable kernel frequency (for example the fixed NoC).
-pub(crate) fn parse_named_clock_wns(report: &str, clock: &str) -> Result<f64> {
-    let row = unique_clock_row(report, "Intra Clock Table", clock)?;
-    finite("clock WNS(ns)", parse_field(&row, "WNS(ns)")?)
+/// Read the worst setup WNS across all timed clocks in `Intra Clock Table`
+/// other than `excluded` (such as scalable user/boundary clocks).
+///
+/// Pulse-width-only rows leave the setup and hold columns blank in Vivado's
+/// table and carry only the four `WPWS`/`TPWS` columns; those rows have no
+/// setup paths and are skipped, while rows with any other column mismatch
+/// still fail validation.
+pub(crate) fn parse_worst_other_clock_wns(report: &str, excluded: &[&str]) -> Result<Option<f64>> {
+    const PULSE_WIDTH_COLUMNS: usize = 5;
+    const PULSE_WIDTH_TAIL: [&str; 4] = [
+        "WPWS(ns)",
+        "TPWS(ns)",
+        "TPWS Failing Endpoints",
+        "TPWS Total Endpoints",
+    ];
+
+    let mut worst: Option<f64> = None;
+    for row in clock_rows(report, "Intra Clock Table")? {
+        let name = row.clock_name();
+        if excluded.contains(&name) {
+            continue;
+        }
+        if row.values.len() != row.headers.len() {
+            let pulse_only = row.values.len() == PULSE_WIDTH_COLUMNS
+                && row.headers.len() >= PULSE_WIDTH_COLUMNS
+                && row.headers[row.headers.len() - 4..]
+                    .iter()
+                    .map(String::as_str)
+                    .eq(PULSE_WIDTH_TAIL);
+            if pulse_only {
+                continue;
+            }
+            return parse_error(format!(
+                "malformed `{name}` row in `Intra Clock Table`: expected {} columns, found {}",
+                row.headers.len(),
+                row.values.len(),
+            ));
+        }
+        let wns = finite("clock WNS(ns)", parse_field(&row, "WNS(ns)")?)?;
+        worst = Some(worst.map_or(wns, |prev| prev.min(wns)));
+    }
+    Ok(worst)
 }
 
 /// Read hold WHS for diagnostics. Hold slack is never converted into a
@@ -378,5 +415,31 @@ clk_kernel_01_unbuffered_net   0.445        0.000
         let one = report("2.500", "400.000", "-0.173");
         let duplicate = format!("{one}\n{one}");
         parse_kernel_timing_summary(&duplicate, 400).expect_err("duplicate sections fail");
+    }
+
+    #[test]
+    fn worst_other_clock_wns_skips_excluded_and_pulse_only_rows() {
+        let slash_compute = "
+| Intra Clock Table
+| -----------------
+
+Clock                 WNS(ns)  TNS(ns)  TNS Failing Endpoints  TNS Total Endpoints  WHS(ns)  THS(ns)  THS Failing Endpoints  THS Total Endpoints  WPWS(ns)  TPWS(ns)  TPWS Failing Endpoints  TPWS Total Endpoints
+-----                 -------  -------  ---------------------  -------------------  -------  -------  ---------------------  -------------------  --------  --------  ----------------------  --------------------
+clk_pl_0                0.412    0.000                      0                 1840    0.031    0.000                      0                 1840     4.620     0.000                       0                   512
+clk_pl_1                                                                                                                                            14.620     0.000                       0                     1
+user_clk               -0.310  -12.400                     48                23221    0.036    0.000                      0                23221     0.666     0.000                       0                  9245
+clkout1_primitive_5    -0.185   -4.200                     19                 8192    0.014    0.000                      0                 8192     0.495     0.000                       0                  2048
+
+| Inter Clock Table
+";
+        assert_eq!(
+            parse_worst_other_clock_wns(slash_compute, &["user_clk", "clkout1_primitive_5"])
+                .expect("compute fixed WNS"),
+            Some(0.412),
+        );
+        assert_eq!(
+            parse_worst_other_clock_wns(slash_compute, &["user_clk"]).expect("unexcluded boundary"),
+            Some(-0.185),
+        );
     }
 }

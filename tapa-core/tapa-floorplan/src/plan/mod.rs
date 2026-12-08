@@ -12,7 +12,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use tapa_ir::transforms::{flatten_with_origins, FlatProjection};
-use tapa_ir::{FloorplanResult, WorkState};
+use tapa_ir::{FloorplanResult, P2pStreamBinding, WorkState, P2P_MBOX_TAG};
 
 use crate::device::select::select_device;
 use crate::error::{PlanError, RenderXdcError};
@@ -66,6 +66,8 @@ impl ExactDseResourceCaps {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlanInputs {
     pub memory: Vec<MemoryInterface>,
+    /// Validated top-level stream ports bound to SLASH `p2p_mbox` (`SLR1`).
+    pub p2p_streams: Vec<P2pStreamBinding>,
     /// Enable the transient distributed-control topology for this solve.
     pub control: Option<ControlInterface>,
     /// Shared flat datapath and original occurrence references, when the
@@ -317,7 +319,18 @@ fn prepare_plan(
     inputs: &PlanInputs,
 ) -> Result<(crate::device::model::Device, FloorGraph), PlanError> {
     let device = device_for_state(state)?;
-    validate_platform(state, &device, !inputs.memory.is_empty())?;
+    validate_platform(
+        state,
+        &device,
+        !inputs.memory.is_empty() || !inputs.p2p_streams.is_empty(),
+    )?;
+    let p2p_tag_matches = device.slots_with_tag(P2P_MBOX_TAG).count();
+    if !inputs.p2p_streams.is_empty() && p2p_tag_matches != 1 {
+        return Err(PlanError::P2pMboxTag {
+            matches: p2p_tag_matches,
+        });
+    }
+    let reserve_p2p_terminal = p2p_tag_matches == 1;
     // A bank the platform reaches through the NoC from every slot anchors
     // nothing; any other bank anchors to the one slot that carries it.
     let mut noc_banks = std::collections::BTreeSet::new();
@@ -357,6 +370,8 @@ fn prepare_plan(
         projection,
         &inputs.memory,
         &noc_banks,
+        reserve_p2p_terminal,
+        &inputs.p2p_streams,
         active_control,
         control_anchor,
     )?;
@@ -882,8 +897,7 @@ mod tests {
                 &PlanOptions::default(),
                 &PlanInputs {
                     memory: vec![unmodeled],
-                    control: None,
-                    projection: None,
+                    ..PlanInputs::default()
                 },
             )
             .expect_err("an unmodeled bank must fail before CBC");
@@ -901,8 +915,7 @@ mod tests {
                 &PlanOptions::default(),
                 &PlanInputs {
                     memory: vec![modeled_interface],
-                    control: None,
-                    projection: None,
+                    ..PlanInputs::default()
                 },
             )
             .expect_err("the stub graph cannot be planned");
@@ -975,8 +988,7 @@ mod tests {
             &PlanOptions::default(),
             &PlanInputs {
                 memory: vec![interface("A_0", "a", "DDR"), interface("B_0", "b", "LPDDR")],
-                control: None,
-                projection: None,
+                ..PlanInputs::default()
             },
         ) {
             Ok(result) => result,
@@ -1066,8 +1078,7 @@ mod tests {
             &PlanOptions::default(),
             &PlanInputs {
                 memory,
-                control: None,
-                projection: None,
+                ..PlanInputs::default()
             },
         ) {
             Ok(result) => result,
@@ -1130,5 +1141,96 @@ mod tests {
                 Err(PlanError::Options(_))
             ));
         }
+    }
+
+    #[test]
+    fn v80_compute_p2p_mbox_anchors_to_slr1_reserves_uram_and_rejects_service() {
+        let graph = tapa_ir::TaskGraph::from_json(
+            r#"{
+                "schema_version": 4,
+                "cflags": [], "top": "P2pEcho", "target": "xilinx-slash",
+                "tasks": {
+                    "P2pEcho": {
+                        "readable_name": "P2pEcho", "srcs": ["P2pEcho.cpp"], "include_dirs": [],
+                        "defines": [], "level": "upper", "synth": "hls",
+                        "ports": [
+                            {"cat": "istream", "name": "req", "type": "tapa::axis<tapa::u<512>>", "width": 512, "axis_packet": true},
+                            {"cat": "ostream", "name": "resp", "type": "tapa::axis<tapa::u<512>>", "width": 512, "axis_packet": true}
+                        ],
+                        "tasks": {
+                            "Worker": [{"args": {"req": {"arg": "req", "cat": "istream"}, "resp": {"arg": "resp", "cat": "ostream"}}, "step": -1}]
+                        },
+                        "fifos": {
+                            "req": {"consumed_by": ["Worker", 0]},
+                            "resp": {"produced_by": ["Worker", 0]}
+                        }
+                    },
+                    "Worker": {
+                        "readable_name": "Worker", "srcs": ["Worker.cpp"], "include_dirs": [],
+                        "defines": [], "level": "lower", "synth": "hls",
+                        "ports": [
+                            {"cat": "istream", "name": "req", "type": "tapa::axis<tapa::u<512>>", "width": 512, "axis_packet": true},
+                            {"cat": "ostream", "name": "resp", "type": "tapa::axis<tapa::u<512>>", "width": 512, "axis_packet": true}
+                        ],
+                        "self_area": {"lut": 500, "ff": 600, "uram": 4}
+                    }
+                }
+            }"#,
+        )
+        .expect("parse");
+        let mut state = WorkState::new(graph);
+        state.flow.part_num = Some("xcv80-lsva4737-2MHP-e-S".to_string());
+        state.flow.platform = Some("slash_v80_service".to_string());
+        let inputs = PlanInputs {
+            p2p_streams: vec![
+                P2pStreamBinding {
+                    port: "req".to_string(),
+                    direction: tapa_ir::P2pMboxDirection::AxisOut,
+                    fifo_depth: Some(512),
+                },
+                P2pStreamBinding {
+                    port: "resp".to_string(),
+                    direction: tapa_ir::P2pMboxDirection::AxisIn,
+                    fifo_depth: Some(512),
+                },
+            ],
+            ..PlanInputs::default()
+        };
+        let service_err =
+            plan_with_inputs(&state, &PlanOptions::default(), &inputs).expect_err("service shell");
+        assert!(matches!(service_err, PlanError::P2pMboxTag { matches: 0 }));
+
+        state.flow.platform = Some("slash_v80_compute".to_string());
+        let result = match plan_with_inputs(&state, &PlanOptions::default(), &inputs) {
+            Ok(result) => result,
+            Err(PlanError::Ilp(IlpError::Solver(SolverError::Spawn { .. }))) => {
+                crate::solver::missing_cbc()
+            }
+            Err(other) => panic!("v80_compute p2p_mbox plan failed: {other}"),
+        };
+        let slr1_region = tapa_ir::Coor::slot(0, 1).region_name();
+        assert_eq!(result.device, "v80_compute");
+        assert_eq!(result.regions["Worker_0"], slr1_region);
+        assert!(!result.regions.contains_key("__tapa_p2p_mbox"));
+        let slr1 = result.slot_usage[&slr1_region];
+        assert_eq!(slr1.uram, 12, "8 URAM for p2p_mbox_0 + 4 URAM for Worker");
+        assert_eq!(
+            slr1.bram_18k, 47,
+            "15 (p2p_mbox_0) + 17 (out_fifo:512) + 15 (in_fifo:512)"
+        );
+
+        // Even without p2p_mbox bindings, v80_compute reserves the 8 default URAMs in SLR1.
+        let baseline =
+            match plan_with_inputs(&state, &PlanOptions::default(), &PlanInputs::default()) {
+                Ok(result) => result,
+                Err(PlanError::Ilp(IlpError::Solver(SolverError::Spawn { .. }))) => {
+                    crate::solver::missing_cbc()
+                }
+                Err(other) => panic!("v80_compute baseline plan failed: {other}"),
+            };
+        assert!(
+            baseline.slot_usage[&slr1_region].uram >= 8,
+            "SLR1 always reserves the 8 default P2P URAMs on v80_compute"
+        );
     }
 }

@@ -554,6 +554,8 @@ mod tests {
                 &projection,
                 &[],
                 &std::collections::BTreeSet::new(),
+                false,
+                &[],
                 Some(ControlInterface::default()),
                 None,
             )

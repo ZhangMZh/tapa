@@ -97,7 +97,7 @@ impl Case {
             control: Some(ControlInterface {
                 has_s_axi_control: true,
             }),
-            projection: None,
+            ..PlanInputs::default()
         }
     }
 }

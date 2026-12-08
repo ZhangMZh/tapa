@@ -354,7 +354,8 @@ fn rejection_kind(error: &PlanError) -> Option<RejectionKind> {
         | PlanError::BankTag { .. }
         | PlanError::PlatformRequired { .. }
         | PlanError::PlatformMismatch { .. }
-        | PlanError::ControlTag { .. } => None,
+        | PlanError::ControlTag { .. }
+        | PlanError::P2pMboxTag { .. } => None,
     }
 }
 

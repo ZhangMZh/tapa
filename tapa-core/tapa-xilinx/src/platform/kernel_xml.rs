@@ -45,6 +45,19 @@ pub struct KernelXmlArgs {
     pub ports: Vec<KernelXmlPort>,
 }
 
+impl KernelXmlArgs {
+    /// Whether this kernel exposes an `s_axi_control` AXI-Lite slave.
+    #[must_use]
+    pub fn has_s_axi_control(&self) -> bool {
+        self.ports.iter().any(|port| {
+            matches!(
+                port.category,
+                PortCategory::Scalar | PortCategory::MAxi | PortCategory::Register { .. }
+            )
+        })
+    }
+}
+
 impl KernelXmlPort {
     /// Physical M-AXI interface name emitted into `kernel.xml`.
     pub(crate) fn compiled_m_axi_name(&self) -> Option<String> {
@@ -105,7 +118,6 @@ fn project_kernel_xml(args: &KernelXmlArgs) -> Result<(Vec<XmlPort>, Vec<XmlArg>
     let mut ports: Vec<XmlPort> = Vec::new();
     let mut xml_args: Vec<XmlArg> = Vec::new();
     let mut offset: u64 = 0x10;
-    let mut has_s_axi_control = false;
 
     for (arg_id, port) in args.ports.iter().enumerate() {
         let user_port = if port.port.is_empty() {
@@ -115,7 +127,6 @@ fn project_kernel_xml(args: &KernelXmlArgs) -> Result<(Vec<XmlPort>, Vec<XmlArg>
         };
         let (addr_qualifier, size, host_size, port_name, arg_offset) = match port.category {
             PortCategory::Scalar => {
-                has_s_axi_control = true;
                 // HLS gives a W-bit scalar ceil(W/32) data words and then one
                 // control word: an `ap_uint<80>` takes three, an `ap_uint<12>`
                 // one. `hostSize` is the host object the value arrives in,
@@ -130,7 +141,6 @@ fn project_kernel_xml(args: &KernelXmlArgs) -> Result<(Vec<XmlPort>, Vec<XmlArg>
                 (0u8, size, host_size, pname, off)
             }
             PortCategory::MAxi => {
-                has_s_axi_control = true;
                 let size = 8u64;
                 let host_size = 8u64;
                 let compiled_name = port
@@ -150,7 +160,6 @@ fn project_kernel_xml(args: &KernelXmlArgs) -> Result<(Vec<XmlPort>, Vec<XmlArg>
                 (1u8, size, host_size, pname, off)
             }
             PortCategory::Register { offset: at } => {
-                has_s_axi_control = true;
                 let host_size = u64::from(port.width) / 8;
                 (0u8, host_size.max(4), host_size, S_AXI_NAME.to_string(), at)
             }
@@ -190,7 +199,7 @@ fn project_kernel_xml(args: &KernelXmlArgs) -> Result<(Vec<XmlPort>, Vec<XmlArg>
         });
     }
 
-    if has_s_axi_control {
+    if args.has_s_axi_control() {
         ports.push(XmlPort {
             name: S_AXI_NAME.into(),
             mode: "slave".into(),
@@ -214,7 +223,7 @@ pub fn emit_kernel_xml(args: &KernelXmlArgs) -> Result<String> {
         args: &'a [XmlArg],
     }
     let (ports, xml_args) = project_kernel_xml(args)?;
-    let hw_ctrl_protocol = if xml_args.iter().any(|arg| arg.addr_qualifier != 4) {
+    let hw_ctrl_protocol = if args.has_s_axi_control() {
         "ap_ctrl_hs"
     } else {
         "ap_ctrl_none"
@@ -236,14 +245,14 @@ struct SlashAbi {
 
 fn slash_abi(args: &KernelXmlArgs) -> Result<SlashAbi> {
     let (ports, xml_args) = project_kernel_xml(args)?;
-    if xml_args
-        .iter()
-        .any(|arg| !matches!(arg.addr_qualifier, 0 | 1) || !matches!(arg.size_bytes, 4 | 8))
-    {
+    if xml_args.iter().any(|arg| {
+        !matches!(
+            (arg.addr_qualifier, arg.size_bytes),
+            (0 | 1, 4 | 8) | (4, 8)
+        )
+    }) {
         return Err(XilinxError::KernelXml(
-            "SLASH packaging requires an ap_ctrl_hs kernel with only 32- or 64-bit \
-             scalar and mmap arguments"
-                .into(),
+            "SLASH packaging requires 32- or 64-bit scalar, mmap, or stream arguments".into(),
         ));
     }
     Ok(SlashAbi {
@@ -255,13 +264,16 @@ fn slash_abi(args: &KernelXmlArgs) -> Result<SlashAbi> {
 /// Render the SLASH IP-XACT register map from the kernel.xml ABI projection.
 pub fn render_slash_registers(args: &KernelXmlArgs) -> Result<String> {
     let abi = slash_abi(args)?;
+    if !args.has_s_axi_control() {
+        return Ok(String::new());
+    }
     let mut registers = vec![
         ("CTRL".to_string(), 0),
         ("GIER".to_string(), 4),
         ("IP_IER".to_string(), 8),
         ("IP_ISR".to_string(), 12),
     ];
-    for arg in &abi.args {
+    for arg in abi.args.iter().filter(|arg| arg.addr_qualifier != 4) {
         for word in 0..arg.size_bytes / 4 {
             registers.push((format!("{}_{word}", arg.name), arg.offset_bytes + word * 4));
         }
@@ -291,15 +303,17 @@ pub fn emit_slash_hls_data(args: &KernelXmlArgs) -> Result<String> {
     let mut metadata = serde_json::Map::new();
     for (arg, source) in abi.args.iter().zip(&args.ports) {
         let mut refs = Vec::new();
-        for word in 0..arg.size_bytes / 4 {
-            refs.push(serde_json::json!({
-                "type": "register",
-                "interface": "s_axi_control",
-                "name": format!("{}_{word}", arg.name),
-                "usage": if arg.addr_qualifier == 1 { "address" } else { "data" },
-            }));
+        if arg.addr_qualifier != 4 {
+            for word in 0..arg.size_bytes / 4 {
+                refs.push(serde_json::json!({
+                    "type": "register",
+                    "interface": "s_axi_control",
+                    "name": format!("{}_{word}", arg.name),
+                    "usage": if arg.addr_qualifier == 1 { "address" } else { "data" },
+                }));
+            }
         }
-        if arg.addr_qualifier == 1 {
+        if matches!(arg.addr_qualifier, 1 | 4) {
             if !abi.ports.iter().any(|p| p.name == arg.port) {
                 return Err(XilinxError::KernelXml(format!(
                     "SLASH argument `{}` refers to missing interface `{}`",
@@ -607,5 +621,66 @@ mod tests {
                 {"type":"register", "interface":"s_axi_control", "name":"n_1", "usage":"data"}
             ])
         );
+    }
+
+    #[test]
+    fn slash_abi_handles_pure_stream_and_hybrid_stream_kernels() {
+        let pure_stream = KernelXmlArgs {
+            top_name: "p2p_echo".into(),
+            ports: vec![
+                KernelXmlPort {
+                    name: "req".into(),
+                    category: PortCategory::IStream,
+                    width: 512,
+                    port: String::new(),
+                    ctype: "tapa::istream<tapa::axis<tapa::u<512>>>".into(),
+                },
+                KernelXmlPort {
+                    name: "resp".into(),
+                    category: PortCategory::OStream,
+                    width: 512,
+                    port: String::new(),
+                    ctype: "tapa::ostream<tapa::axis<tapa::u<512>>>".into(),
+                },
+            ],
+        };
+        assert_eq!(render_slash_registers(&pure_stream).unwrap(), "");
+        let pure_data: serde_json::Value =
+            serde_json::from_str(&emit_slash_hls_data(&pure_stream).unwrap()).unwrap();
+        assert_eq!(
+            pure_data["Args"]["req"]["hwRefs"],
+            serde_json::json!([{"type": "interface", "interface": "req"}])
+        );
+        assert_eq!(
+            pure_data["Args"]["resp"]["hwRefs"],
+            serde_json::json!([{"type": "interface", "interface": "resp"}])
+        );
+
+        let hybrid = KernelXmlArgs {
+            top_name: "infer".into(),
+            ports: vec![
+                KernelXmlPort {
+                    name: "req".into(),
+                    category: PortCategory::IStream,
+                    width: 512,
+                    port: String::new(),
+                    ctype: "tapa::istream<tapa::u<512>>".into(),
+                },
+                KernelXmlPort {
+                    name: "weights".into(),
+                    category: PortCategory::MAxi,
+                    width: 512,
+                    port: String::new(),
+                    ctype: "const tapa::u<512>*".into(),
+                },
+            ],
+        };
+        let regs = render_slash_registers(&hybrid).unwrap();
+        assert!(regs.contains("{weights_0 16}"));
+        assert!(!regs.contains("req_0"));
+        let hybrid_data: serde_json::Value =
+            serde_json::from_str(&emit_slash_hls_data(&hybrid).unwrap()).unwrap();
+        assert_eq!(hybrid_data["Args"]["req"]["index"], 0);
+        assert_eq!(hybrid_data["Args"]["weights"]["index"], 1);
     }
 }

@@ -12,10 +12,10 @@
 - An Alveo board installed in the system for the final execution step
 - Several hours of compute time for full implementation
 
-For the V80 SLASH service shell, `tapa link` produces a `.vbin` that the
-host program runs through VRT with `--vrt_bdf`; see
-[Alveo V80 with SLASH](v80.md) for that flow. The XRT flow below produces an
-`.xclbin` for U-series devices.
+For the V80 SLASH shells (`slash_v80_service` and `slash_v80_compute`), `tapa
+link` produces a `.vbin` that the host program runs through VRT with
+`--vrt_bdf`; see [Alveo V80 with SLASH](v80.md) for that flow. The XRT flow
+below produces an `.xclbin` for U-series devices.
 
 ## Stage 1: Compile the kernel with TAPA
 

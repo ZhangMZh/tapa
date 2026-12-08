@@ -268,6 +268,9 @@ pub enum GraphError {
         instance: String,
         channel: ControlChannel,
     },
+    /// Planner input names a `p2p_mbox` port that is not a stream port on the top task.
+    #[error("P2P mailbox binding names unknown top stream port `{0}`")]
+    UnknownP2pMboxPort(String),
 }
 
 /// Analytic FIFO area used by the placement resource model.

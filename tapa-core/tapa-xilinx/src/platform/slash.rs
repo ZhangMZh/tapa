@@ -22,6 +22,8 @@ pub struct SlashPlatform {
     /// Supported dedicated memory interfaces, checked before invoking SLASH.
     pub hbm_ports: u32,
     pub ddr_ports: u32,
+    /// SLR index hosting the `S_P2P_PL_INI` `p2p_mbox` subsystem, if present.
+    pub p2p_mbox_slr: Option<u32>,
 }
 
 /// The built-in SLASH shells.
@@ -35,6 +37,7 @@ pub const SLASH_PLATFORMS: &[SlashPlatform] = &[
         shell: "service",
         hbm_ports: 64,
         ddr_ports: 4,
+        p2p_mbox_slr: None,
     },
     SlashPlatform {
         name: "slash_v80_compute",
@@ -44,6 +47,7 @@ pub const SLASH_PLATFORMS: &[SlashPlatform] = &[
         shell: "compute",
         hbm_ports: 64,
         ddr_ports: 12,
+        p2p_mbox_slr: Some(1),
     },
 ];
 

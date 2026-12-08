@@ -206,25 +206,56 @@ pub fn package_prepared_slash_zip(
 
 fn validate_slash_top(state: &WorkState) -> Result<()> {
     let top_task = resolve_top_task(&state.graph)?;
-    let host_streams: Vec<&str> = top_task
+    let stream_ports: Vec<&tapa_ir::Port> = top_task
         .ports
         .iter()
         .filter(|port| port.cat.is_stream())
-        .map(|port| port.name.as_str())
         .collect();
-    if !host_streams.is_empty() {
-        return Err(CliError::InvalidArg(format!(
-            "the xilinx-slash target does not support host streams at pack time; remove top-level stream port(s) {}",
-            host_streams.join(", ")
-        )));
+    if !stream_ports.is_empty() {
+        if let Some(platform) = state
+            .flow
+            .platform
+            .as_deref()
+            .and_then(tapa_xilinx::find_slash_platform)
+        {
+            if platform.p2p_mbox_slr.is_none() {
+                return Err(CliError::InvalidArg(format!(
+                    "the `{}` platform has no `p2p_mbox`; remove top-level stream port(s) {} or target `slash_v80_compute`",
+                    platform.name,
+                    stream_ports
+                        .iter()
+                        .map(|p| p.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )));
+            }
+        }
+        for port in &stream_ports {
+            if !matches!(
+                port.cat,
+                tapa_ir::ArgCategory::Istream | tapa_ir::ArgCategory::Ostream
+            ) || port.chan_count.is_some()
+            {
+                return Err(CliError::InvalidArg(format!(
+                    "the xilinx-slash target supports only single 512-bit `istream`/`ostream` ports for `p2p_mbox`, found `{}`",
+                    port.name
+                )));
+            }
+            if port.width != tapa_ir::P2P_MBOX_DATA_WIDTH {
+                return Err(CliError::InvalidArg(format!(
+                    "the xilinx-slash target requires {}-bit top-level stream ports for `p2p_mbox`; port `{}` is {} bits wide",
+                    tapa_ir::P2P_MBOX_DATA_WIDTH, port.name, port.width
+                )));
+            }
+        }
     }
-    if !top_task
+    let has_axilite_args = top_task
         .ports
         .iter()
-        .any(|port| port.cat.is_scalar() || port.cat.is_mmap_like())
-    {
+        .any(|port| port.cat.is_scalar() || port.cat.is_mmap_like());
+    if !has_axilite_args && top_task.has_s_axi_control(tapa_ir::Target::XilinxSlash) {
         return Err(CliError::InvalidArg(
-            "the xilinx-slash target requires the ap_ctrl_hs control protocol; the top task must have a scalar or mmap argument"
+            "the xilinx-slash target requires either scalar/mmap arguments (`ap_ctrl_hs`) or a 512-bit `p2p_mbox` upper task whose child tasks are all `tapa::detach` (`ap_ctrl_none`)"
                 .into(),
         ));
     }
@@ -1050,7 +1081,7 @@ SOURCE=\"/home/tapa/execroot/_main/bazel-out/bin/tests/apps/vadd/vadd-xo.tapa/re
     }
 
     #[test]
-    fn slash_pack_rejects_host_streams_and_non_handshake_tops() {
+    fn slash_pack_validates_p2p_mbox_streams_and_control_modes() {
         let dir = tempfile::tempdir().expect("tempdir");
         let args = PackArgs {
             output: None,
@@ -1063,12 +1094,51 @@ SOURCE=\"/home/tapa/execroot/_main/bazel-out/bin/tests/apps/vadd/vadd-xo.tapa/re
         stream.name = "input".into();
         stream.cat = tapa_ir::ArgCategory::Istream;
         state.graph.tasks.get_mut("Top").unwrap().ports.push(stream);
-        let error = pack_slash(&args, &ctx, &state).expect_err("host stream must fail");
-        assert!(error.to_string().contains("host streams"), "{error}");
-        assert!(error.to_string().contains("input"), "{error}");
+        pack_slash(&args, &ctx, &state).expect_err("32-bit stream must fail");
+
+        state.graph.tasks.get_mut("Top").unwrap().ports[1].width = 512;
+        validate_slash_top(&state).expect("512-bit stream on hybrid ap_ctrl_hs top is valid");
+
+        state.flow.platform = Some("slash_v80_service".into());
+        validate_slash_top(&state).expect_err("service shell rejects top-level streams");
+        state.flow.platform = Some("slash_v80_compute".into());
 
         state.graph.tasks.get_mut("Top").unwrap().ports.clear();
-        let error = pack_slash(&args, &ctx, &state).expect_err("ap_ctrl_none must fail");
-        assert!(error.to_string().contains("ap_ctrl_hs"), "{error}");
+        pack_slash(&args, &ctx, &state).expect_err("empty top must fail");
+
+        let detached_pure = crate::testutil::state_from_json(
+            r#"{
+                "schema_version": 4,
+                "cflags": [], "top": "Top", "target": "xilinx-slash",
+                "tasks": {
+                    "Top": {
+                        "readable_name": "Top", "self_starting": true,
+                        "srcs": ["Top.cpp"], "include_dirs": [], "defines": [],
+                        "level": "upper", "synth": "hls",
+                        "ports": [
+                            {"cat": "istream", "name": "req", "type": "tapa::axis<tapa::u<512>>", "width": 512, "axis_packet": true},
+                            {"cat": "ostream", "name": "resp", "type": "tapa::axis<tapa::u<512>>", "width": 512, "axis_packet": true}
+                        ],
+                        "tasks": {
+                            "Worker": [{"args": {"req": {"arg": "req", "cat": "istream"}, "resp": {"arg": "resp", "cat": "ostream"}}, "step": -1}]
+                        },
+                        "fifos": {
+                            "req": {"consumed_by": ["Worker", 0]},
+                            "resp": {"produced_by": ["Worker", 0]}
+                        }
+                    },
+                    "Worker": {
+                        "readable_name": "Worker", "srcs": ["Worker.cpp"], "include_dirs": [], "defines": [],
+                        "level": "lower", "synth": "hls",
+                        "ports": [
+                            {"cat": "istream", "name": "req", "type": "tapa::axis<tapa::u<512>>", "width": 512, "axis_packet": true},
+                            {"cat": "ostream", "name": "resp", "type": "tapa::axis<tapa::u<512>>", "width": 512, "axis_packet": true}
+                        ]
+                    }
+                }
+            }"#,
+        );
+        validate_slash_top(&detached_pure)
+            .expect("detached pure-stream 512-bit top uses ap_ctrl_none");
     }
 }

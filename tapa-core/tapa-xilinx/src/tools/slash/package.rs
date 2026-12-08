@@ -105,41 +105,86 @@ fn parse_kernel_xml(xml: &str) -> Result<PackageMetadata> {
     let document: KernelDocument = quick_xml::de::from_str(xml)
         .map_err(|error| slash_error(format!("cannot parse SLASH kernel.xml: {error}")))?;
     let kernel = document.kernel;
-    if kernel.hw_control_protocol != "ap_ctrl_hs" {
+    let has_axilite_args = kernel
+        .args
+        .args
+        .iter()
+        .any(|arg| arg.address_qualifier != 4);
+    let expected_protocol = if has_axilite_args {
+        "ap_ctrl_hs"
+    } else {
+        "ap_ctrl_none"
+    };
+    if kernel.hw_control_protocol != expected_protocol {
         return Err(slash_error(format!(
-            "SLASH kernel `{}` must use ap_ctrl_hs",
-            kernel.name
+            "SLASH kernel `{}` must use {expected_protocol}, found `{}`",
+            kernel.name, kernel.hw_control_protocol
         )));
     }
     let mut ports = Vec::new();
     for arg in kernel.args.args {
-        if arg.address_qualifier != 1 {
-            continue;
+        match arg.address_qualifier {
+            1 => {
+                let physical = kernel
+                    .ports
+                    .ports
+                    .iter()
+                    .find(|port| port.name == arg.port && port.mode == "master")
+                    .ok_or_else(|| {
+                        slash_error(format!(
+                            "SLASH kernel argument `{}` has no master port `{}`",
+                            arg.name, arg.port
+                        ))
+                    })?;
+                let base = physical.name.strip_prefix(M_AXI_PREFIX).ok_or_else(|| {
+                    slash_error(format!(
+                        "SLASH M-AXI port `{}` lacks the m_axi_ prefix",
+                        physical.name
+                    ))
+                })?;
+                ports.push(KernelXmlPort {
+                    name: arg.name,
+                    category: PortCategory::MAxi,
+                    width: physical.data_width,
+                    port: base.to_string(),
+                    ctype: arg.ctype,
+                });
+            }
+            4 => {
+                let physical = kernel
+                    .ports
+                    .ports
+                    .iter()
+                    .find(|port| {
+                        port.name == arg.port
+                            && matches!(port.mode.as_str(), "read_only" | "write_only")
+                    })
+                    .ok_or_else(|| {
+                        slash_error(format!(
+                            "SLASH kernel stream argument `{}` has no stream port `{}`",
+                            arg.name, arg.port
+                        ))
+                    })?;
+                let category = if physical.mode == "read_only" {
+                    PortCategory::IStream
+                } else {
+                    PortCategory::OStream
+                };
+                let port = if physical.name == arg.name {
+                    String::new()
+                } else {
+                    physical.name.clone()
+                };
+                ports.push(KernelXmlPort {
+                    name: arg.name,
+                    category,
+                    width: physical.data_width,
+                    port,
+                    ctype: arg.ctype,
+                });
+            }
+            _ => {}
         }
-        let physical = kernel
-            .ports
-            .ports
-            .iter()
-            .find(|port| port.name == arg.port && port.mode == "master")
-            .ok_or_else(|| {
-                slash_error(format!(
-                    "SLASH kernel argument `{}` has no master port `{}`",
-                    arg.name, arg.port
-                ))
-            })?;
-        let base = physical.name.strip_prefix(M_AXI_PREFIX).ok_or_else(|| {
-            slash_error(format!(
-                "SLASH M-AXI port `{}` lacks the m_axi_ prefix",
-                physical.name
-            ))
-        })?;
-        ports.push(KernelXmlPort {
-            name: arg.name,
-            category: PortCategory::MAxi,
-            width: physical.data_width,
-            port: base.to_string(),
-            ctype: arg.ctype,
-        });
     }
     Ok(PackageMetadata {
         top_name: kernel.name,
@@ -233,7 +278,7 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/testdata/slash/vadd-config.cfg"
         ));
-        crate::connectivity::prepare_slash_config(
+        let prepared = crate::connectivity::prepare_slash_config(
             config,
             &metadata.top_name,
             &metadata.ports,
@@ -241,5 +286,6 @@ mod tests {
             crate::find_slash_platform("slash_v80_service").expect("service"),
         )
         .expect("real config matches real typed ports");
+        assert_eq!(prepared.instance, "VecAdd_0");
     }
 }

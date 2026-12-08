@@ -3,9 +3,12 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use tapa_ir::{MemoryBank, MemoryBinding, MemoryBindings, MemoryEndpoint, MemoryKind};
+use tapa_ir::{
+    MemoryBank, MemoryBinding, MemoryBindings, MemoryEndpoint, MemoryKind, P2pMboxDirection,
+    P2pStreamBinding, P2P_MBOX_DATA_WIDTH, P2P_MBOX_DEFAULT_OUT_FIFO_DEPTH,
+};
 
-use crate::platform::kernel_xml::KernelXmlPort;
+use crate::platform::kernel_xml::{KernelXmlPort, PortCategory};
 use crate::SlashPlatform;
 
 /// Errors produced while extracting memory assignments from a connectivity
@@ -179,38 +182,57 @@ pub fn parse_vitis_config(input: &str) -> Result<MemoryBindings, ConnectivityPar
     Ok(MemoryBindings::try_from_bindings(bindings).expect("parser deduplicates memory endpoints"))
 }
 
-/// Resolve a single-kernel SLASH configuration to TAPA's logical top ports.
-/// Physical interface names come from the typed compiled ports; array names
-/// are never reconstructed by guessing which underscores used to be brackets.
-pub fn parse_slash_config(
+/// Resolved SLASH connectivity for one kernel instance: `sp=` memory bank
+/// assignments and logical top-level stream ports connected to `p2p_mbox`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SlashConnectivity {
+    pub memory: MemoryBindings,
+    pub p2p_streams: Vec<P2pStreamBinding>,
+}
+
+/// Validated single-kernel SLASH configuration ready for `slashkit link`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedSlashConfig {
+    pub instance: String,
+    pub connectivity: SlashConnectivity,
+    pub config: String,
+}
+
+/// Resolve a single-kernel SLASH configuration into memory bindings and
+/// `p2p_mbox` stream bindings on the logical top ports.
+pub fn parse_slash_connectivity(
     input: &str,
     top: &str,
     ports: &[KernelXmlPort],
     platform: &SlashPlatform,
-) -> Result<MemoryBindings, String> {
-    slash_bindings(&parse_slash(input, top, platform)?, top, ports, platform)
+) -> Result<SlashConnectivity, String> {
+    slash_connectivity(&parse_slash(input, top, platform)?, top, ports, platform)
 }
 
 /// Validate a SLASH configuration and add the one kernel clock and the
 /// platform's `shell=` line when absent. The shell is always named because
 /// slashkit's own default is compute, not service.
 /// Existing clock sections must all name the sole `nk` instance at exactly the
-/// requested frequency. Returns the resolved bindings alongside the prepared
-/// text so callers need not parse the same config twice.
+/// requested frequency. Returns the resolved instance, connectivity, and
+/// prepared text so callers parse the config once.
 pub fn prepare_slash_config(
     input: &str,
     top: &str,
     ports: &[KernelXmlPort],
     requested_hz: u64,
     platform: &SlashPlatform,
-) -> Result<(MemoryBindings, String), String> {
+) -> Result<PreparedSlashConfig, String> {
     let parsed = parse_slash(input, top, platform)?;
-    let bindings = slash_bindings(&parsed, top, ports, platform)?;
+    let connectivity = slash_connectivity(&parsed, top, ports, platform)?;
     let mut config = enforce_slash_clock(input, &parsed, requested_hz)?;
     if !parsed.has_shell {
         insert_shell_line(input, &mut config, platform.shell);
     }
-    Ok((bindings, config))
+    Ok(PreparedSlashConfig {
+        instance: parsed.instance.to_string(),
+        connectivity,
+        config,
+    })
 }
 
 /// The SLASH-relevant slices of one config text, collected in a single
@@ -219,6 +241,7 @@ pub fn prepare_slash_config(
 struct SlashConfig<'a> {
     instance: &'a str,
     entries: Vec<&'a str>,
+    streams: Vec<&'a str>,
     clocks: Vec<Vec<&'a str>>,
     has_shell: bool,
 }
@@ -234,6 +257,7 @@ fn parse_slash<'a>(
     let mut clocks = Vec::new();
     let mut instance = None;
     let mut entries = Vec::new();
+    let mut streams = Vec::new();
     let mut has_shell = false;
     for (_, item) in scan_ini(input) {
         let text = item.text();
@@ -272,6 +296,7 @@ fn parse_slash<'a>(
                     instance = Some(fields[2]);
                 }
                 "sp" => entries.push(value.trim()),
+                "stream_connect" => streams.push(value.trim()),
                 _ => {}
             },
             _ => {}
@@ -284,9 +309,213 @@ fn parse_slash<'a>(
     Ok(SlashConfig {
         instance,
         entries,
+        streams,
         clocks,
         has_shell,
     })
+}
+
+fn slash_connectivity(
+    parsed: &SlashConfig<'_>,
+    top: &str,
+    ports: &[KernelXmlPort],
+    platform: &SlashPlatform,
+) -> Result<SlashConnectivity, String> {
+    let memory = slash_bindings(parsed, top, ports, platform)?;
+    let p2p_streams = slash_stream_bindings(parsed, ports, platform)?;
+    Ok(SlashConnectivity {
+        memory,
+        p2p_streams,
+    })
+}
+
+fn parse_p2p_mbox_endpoint(
+    endpoint: &str,
+    entry: &str,
+) -> Option<Result<P2pMboxDirection, String>> {
+    let (instance, port) = endpoint.split_once('.')?;
+    let instance = instance.trim();
+    if !instance.eq_ignore_ascii_case("p2p_mbox") && !instance.eq_ignore_ascii_case("p2p_mbox_0") {
+        return None;
+    }
+    let port = port.trim();
+    if port.eq_ignore_ascii_case("axis_out") {
+        Some(Ok(P2pMboxDirection::AxisOut))
+    } else if port.eq_ignore_ascii_case("axis_in") {
+        Some(Ok(P2pMboxDirection::AxisIn))
+    } else {
+        Some(Err(format!(
+            "unsupported p2p_mbox port `{port}` in `{entry}`; expected `axis_out` or `axis_in`"
+        )))
+    }
+}
+
+fn split_slash_stream_entry(entry: &str) -> Result<(&str, &str, Option<u32>), String> {
+    let tokens: Vec<&str> = entry.split(':').map(str::trim).collect();
+    let (src, dst, depth_raw) = match tokens.as_slice() {
+        [src, dst] => (*src, *dst, None),
+        [src, dst, depth] => (*src, *dst, Some(*depth)),
+        _ => {
+            return Err(format!(
+                "invalid SLASH stream_connect `{entry}`; expected `src.port:dst.port[:fifo_depth]`"
+            ))
+        }
+    };
+    let parsed_depth = match depth_raw {
+        Some(depth_str) => Some(
+            depth_str
+                .parse::<u32>()
+                .ok()
+                .filter(|d| (4..=1024).contains(d) && d.is_power_of_two())
+                .ok_or_else(|| {
+                    format!(
+                        "invalid SLASH stream_connect FIFO depth `{depth_str}` in `{entry}`; expected a power of two in 4..=1024"
+                    )
+                })?,
+        ),
+        None => None,
+    };
+    Ok((src, dst, parsed_depth))
+}
+
+fn slash_stream_bindings(
+    parsed: &SlashConfig<'_>,
+    ports: &[KernelXmlPort],
+    platform: &SlashPlatform,
+) -> Result<Vec<P2pStreamBinding>, String> {
+    let mut axis_out_bound = false;
+    let mut axis_in_bound = false;
+    let mut bound_ports = BTreeMap::<String, P2pStreamBinding>::new();
+
+    for entry in &parsed.streams {
+        let (src, dst, explicit_depth) = split_slash_stream_entry(entry)?;
+        let src_p2p = parse_p2p_mbox_endpoint(src, entry).transpose()?;
+        let dst_p2p = parse_p2p_mbox_endpoint(dst, entry).transpose()?;
+        let (direction, expected_cat, kernel_ep, fifo_depth) = match (src_p2p, dst_p2p) {
+            (Some(P2pMboxDirection::AxisOut), None) => {
+                if platform.p2p_mbox_slr.is_none() {
+                    return Err(format!("p2p_mbox is not available on {}", platform.name));
+                }
+                if axis_out_bound {
+                    return Err(format!(
+                        "duplicate `p2p_mbox.axis_out` binding in `{entry}`"
+                    ));
+                }
+                axis_out_bound = true;
+                (
+                    P2pMboxDirection::AxisOut,
+                    PortCategory::IStream,
+                    dst,
+                    Some(explicit_depth.unwrap_or(P2P_MBOX_DEFAULT_OUT_FIFO_DEPTH)),
+                )
+            }
+            (None, Some(P2pMboxDirection::AxisIn)) => {
+                if platform.p2p_mbox_slr.is_none() {
+                    return Err(format!("p2p_mbox is not available on {}", platform.name));
+                }
+                if axis_in_bound {
+                    return Err(format!("duplicate `p2p_mbox.axis_in` binding in `{entry}`"));
+                }
+                axis_in_bound = true;
+                (
+                    P2pMboxDirection::AxisIn,
+                    PortCategory::OStream,
+                    src,
+                    explicit_depth,
+                )
+            }
+            (Some(P2pMboxDirection::AxisIn), _) => {
+                return Err(format!(
+                    "`p2p_mbox.axis_in` is a sink and cannot be the source in `{entry}`"
+                ));
+            }
+            (_, Some(P2pMboxDirection::AxisOut)) => {
+                return Err(format!(
+                    "`p2p_mbox.axis_out` is a source and cannot be the destination in `{entry}`"
+                ));
+            }
+            _ => {
+                return Err(format!(
+                    "unsupported SLASH stream_connect `{entry}`; expected `p2p_mbox.axis_out:{}.<in_port>[:<depth>]` or `{}.<out_port>:p2p_mbox.axis_in[:<depth>]`",
+                    parsed.instance, parsed.instance
+                ));
+            }
+        };
+
+        let physical = kernel_ep
+            .strip_prefix(&format!("{}.", parsed.instance))
+            .filter(|name| is_identifier(name))
+            .ok_or_else(|| format!("unknown kernel instance in `{entry}`"))?;
+        let matched = find_slash_stream_port(ports, physical, expected_cat, entry)?;
+        if bound_ports.contains_key(&matched.name) {
+            return Err(format!(
+                "duplicate SLASH stream_connect binding for `{}` in `{entry}`",
+                matched.name
+            ));
+        }
+        bound_ports.insert(
+            matched.name.clone(),
+            P2pStreamBinding {
+                port: matched.name.clone(),
+                direction,
+                fifo_depth,
+            },
+        );
+    }
+
+    for port in ports {
+        if matches!(port.category, PortCategory::IStream | PortCategory::OStream)
+            && !bound_ports.contains_key(&port.name)
+        {
+            return Err(format!(
+                "SLASH top stream port `{}` has no `stream_connect=` binding",
+                port.name
+            ));
+        }
+    }
+
+    Ok(ports
+        .iter()
+        .filter_map(|port| bound_ports.remove(&port.name))
+        .collect())
+}
+
+fn find_slash_stream_port<'a>(
+    ports: &'a [KernelXmlPort],
+    physical: &str,
+    expected_cat: PortCategory,
+    entry: &str,
+) -> Result<&'a KernelXmlPort, String> {
+    let matched = ports
+        .iter()
+        .find(|port| {
+            matches!(port.category, PortCategory::IStream | PortCategory::OStream)
+                && (if port.port.is_empty() {
+                    &port.name
+                } else {
+                    &port.port
+                }) == physical
+        })
+        .ok_or_else(|| {
+            format!("SLASH stream port `{physical}` is not a compiled top stream interface")
+        })?;
+    if matched.category != expected_cat {
+        let expected_dir = if expected_cat == PortCategory::IStream {
+            "input"
+        } else {
+            "output"
+        };
+        return Err(format!(
+            "SLASH stream port `{physical}` must be an {expected_dir} stream in `{entry}`"
+        ));
+    }
+    if matched.width != P2P_MBOX_DATA_WIDTH {
+        return Err(format!(
+            "SLASH p2p_mbox stream port `{physical}` must be {P2P_MBOX_DATA_WIDTH} bits wide, found {} bits",
+            matched.width
+        ));
+    }
+    Ok(matched)
 }
 
 /// Resolve the parsed `sp` entries against the typed compiled ports into
@@ -572,9 +801,10 @@ mod tests {
             let input = format!(
                 "[connectivity] # shell selection\nnk=Top:1:Top_0\nsp=Top_0.m_axi_a:{target}\n"
             );
-            let (_, prepared) =
+            let prepared =
                 prepare_slash_config(&input, "Top", &[slash_port("a")], 200_000_000, platform)
-                    .expect("available interface");
+                    .expect("available interface")
+                    .config;
             // slashkit builds the compute shell when `shell=` is absent, so
             // the service shell must be named too.
             assert!(
@@ -584,7 +814,7 @@ mod tests {
                 )),
                 "{prepared}"
             );
-            parse_slash_config(&prepared, "Top", &[slash_port("a")], platform)
+            parse_slash_connectivity(&prepared, "Top", &[slash_port("a")], platform)
                 .expect("prepared config");
         }
         for (platform, entry) in [
@@ -597,7 +827,7 @@ mod tests {
             (compute, "shell=unknown"),
         ] {
             let input = format!("[connectivity]\nnk=Top:1:Top_0\n{entry}\n");
-            parse_slash_config(&input, "Top", &[slash_port("a")], platform)
+            parse_slash_connectivity(&input, "Top", &[slash_port("a")], platform)
                 .expect_err("wrong shell or unavailable interface");
         }
     }
@@ -605,14 +835,15 @@ mod tests {
     #[test]
     fn slash_config_uses_typed_compiled_ports_and_appends_clock() {
         let input = "[connectivity]\nnk=VecAdd:1:VecAdd_0\nsp=VecAdd_0.m_axi_a:HBM0\n";
-        let (_, prepared) =
+        let prepared =
             prepare_slash_config(input, "VecAdd", &[slash_port("a")], 300_000_000, service())
                 .expect("valid SLASH config");
-        assert!(prepared.ends_with("[clock]\nkrnl=VecAdd_0\nfreqhz=300000000\n"));
-        let bindings = parse_slash_config(&prepared, "VecAdd", &[slash_port("a")], service())
-            .expect("typed port resolves");
+        assert_eq!(prepared.instance, "VecAdd_0");
+        assert!(prepared
+            .config
+            .ends_with("[clock]\nkrnl=VecAdd_0\nfreqhz=300000000\n"));
         assert_eq!(
-            bindings.get("VecAdd", "a"),
+            prepared.connectivity.memory.get("VecAdd", "a"),
             Some(MemoryBank {
                 kind: MemoryKind::Hbm,
                 index: Some(0),
@@ -626,7 +857,7 @@ mod tests {
         assert_eq!(
             prepare_slash_config(input, "VecAdd", &[slash_port("a")], 300_000_000, service())
                 .expect("matching clock")
-                .1,
+                .config,
             input,
         );
         prepare_slash_config(input, "VecAdd", &[slash_port("a")], 200_000_000, service())
@@ -864,5 +1095,85 @@ mod tests {
             bindings.is_empty(),
             "unrelated keys must not become bindings"
         );
+    }
+
+    fn slash_stream_port(name: &str, category: PortCategory, width: u32) -> KernelXmlPort {
+        KernelXmlPort {
+            name: name.to_string(),
+            category,
+            width,
+            port: String::new(),
+            ctype: "tapa::u<512>".to_string(),
+        }
+    }
+
+    #[test]
+    fn slash_p2p_mbox_stream_connect_validates_platform_direction_width_and_completeness() {
+        let compute = crate::find_slash_platform("slash_v80_compute").expect("compute");
+        let ports = [
+            slash_port("weights"),
+            slash_stream_port("req", PortCategory::IStream, 512),
+            slash_stream_port("resp", PortCategory::OStream, 512),
+        ];
+        let valid = "[connectivity]\n\
+                     nk=Infer:1:Infer_0\n\
+                     sp=Infer_0.m_axi_weights:HBM0\n\
+                     stream_connect=p2p_mbox.axis_out:Infer_0.req:512\n\
+                     stream_connect=Infer_0.resp:p2p_mbox_0.axis_in\n";
+        let resolved =
+            parse_slash_connectivity(valid, "Infer", &ports, compute).expect("valid p2p_mbox");
+        assert_eq!(
+            resolved.p2p_streams,
+            vec![
+                P2pStreamBinding {
+                    port: "req".to_string(),
+                    direction: P2pMboxDirection::AxisOut,
+                    fifo_depth: Some(512),
+                },
+                P2pStreamBinding {
+                    port: "resp".to_string(),
+                    direction: P2pMboxDirection::AxisIn,
+                    fifo_depth: None,
+                },
+            ]
+        );
+        assert_eq!(resolved.memory.len(), 1);
+
+        for invalid in [
+            // Service shell rejects p2p_mbox.
+            (service(), valid),
+            // Unbound top stream port is rejected.
+            (
+                compute,
+                "[connectivity]\nnk=Infer:1:Infer_0\nsp=Infer_0.m_axi_weights:HBM0\n\
+                 stream_connect=p2p_mbox.axis_out:Infer_0.req\n",
+            ),
+            // Reversed stream direction is rejected.
+            (
+                compute,
+                "[connectivity]\nnk=Infer:1:Infer_0\nsp=Infer_0.m_axi_weights:HBM0\n\
+                 stream_connect=p2p_mbox.axis_out:Infer_0.resp\n\
+                 stream_connect=Infer_0.req:p2p_mbox.axis_in\n",
+            ),
+            // Non-power-of-two FIFO depth is rejected.
+            (
+                compute,
+                "[connectivity]\nnk=Infer:1:Infer_0\nsp=Infer_0.m_axi_weights:HBM0\n\
+                 stream_connect=p2p_mbox.axis_out:Infer_0.req:300\n\
+                 stream_connect=Infer_0.resp:p2p_mbox.axis_in\n",
+            ),
+        ] {
+            parse_slash_connectivity(invalid.1, "Infer", &ports, invalid.0)
+                .expect_err("invalid p2p_mbox stream_connect must fail");
+        }
+
+        let narrow_ports = [slash_stream_port("req", PortCategory::IStream, 256)];
+        parse_slash_connectivity(
+            "[connectivity]\nnk=Infer:1:Infer_0\nstream_connect=p2p_mbox.axis_out:Infer_0.req\n",
+            "Infer",
+            &narrow_ports,
+            compute,
+        )
+        .expect_err("narrow stream must fail");
     }
 }

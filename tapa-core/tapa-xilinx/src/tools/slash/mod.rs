@@ -11,12 +11,12 @@ use super::{validate_input, LinkOutput};
 use crate::error::{Result, XilinxError};
 use crate::runtime::process::{ToolInvocation, ToolOutput, ToolRunner};
 use crate::tools::vitis::timing::{
-    parse_named_clock_timing_summary, parse_named_clock_whs, parse_named_clock_wns, KernelTiming,
+    parse_named_clock_timing_summary, parse_named_clock_whs, parse_worst_other_clock_wns,
+    KernelTiming,
 };
 use crate::ToolValue;
 
 const KERNEL_CLOCK: &str = "user_clk";
-const FIXED_CLOCK: &str = "clk_wizard_0_clk_out1_1";
 const METRICS_NAME: &str = "link-metrics.json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,9 +101,16 @@ struct PreparedLink {
     hook: Utf8PathBuf,
     place_hook: Utf8PathBuf,
     floorplan_xdc: Option<Utf8PathBuf>,
+    has_hbm: bool,
     /// Routed timing report to download; `None` in simulation mode, where
     /// slashkit produces no routed timing report.
     timing_report: Option<Utf8PathBuf>,
+    /// Per-clock slack report (`clock_slack_<project>.txt`) listing the RM's
+    /// scalable `user` and `boundary` clock names.
+    clock_slack: Option<Utf8PathBuf>,
+    /// High-fanout control replication report (`link/control-coverage.tsv`)
+    /// written by `tapa_pre_place.tcl` during hardware implementation.
+    control_coverage: Option<Utf8PathBuf>,
 }
 
 fn prepare_link(job: &SlashLinkJob) -> Result<PreparedLink> {
@@ -140,7 +147,7 @@ fn prepare_link(job: &SlashLinkJob) -> Result<PreparedLink> {
     let metadata = package::extract_package(&package, &ip, &hls_data)?;
 
     let input_config_text = fs_err::read_to_string(input_config)?;
-    let (bindings, mut config_text) = crate::connectivity::prepare_slash_config(
+    let prepared_cfg = crate::connectivity::prepare_slash_config(
         &input_config_text,
         &metadata.top_name,
         &metadata.ports,
@@ -148,13 +155,13 @@ fn prepare_link(job: &SlashLinkJob) -> Result<PreparedLink> {
         job.platform,
     )
     .map_err(XilinxError::SlashLink)?;
-    let mut hbm_indices = bindings
+    let has_hbm = prepared_cfg
+        .connectivity
+        .memory
         .iter()
-        .filter(|binding| binding.bank.kind == tapa_ir::MemoryKind::Hbm)
-        .filter_map(|binding| binding.bank.index)
-        .collect::<Vec<_>>();
-    hbm_indices.sort_unstable();
-    hbm_indices.dedup();
+        .any(|binding| binding.bank.kind == tapa_ir::MemoryKind::Hbm);
+    let has_p2p = !prepared_cfg.connectivity.p2p_streams.is_empty();
+    let mut config_text = prepared_cfg.config;
     if !config_text.ends_with('\n') {
         config_text.push('\n');
     }
@@ -164,10 +171,17 @@ fn prepare_link(job: &SlashLinkJob) -> Result<PreparedLink> {
     let hook = work.join(hooks::HOOK_NAME);
     let place_hook = work.join(hooks::PLACE_HOOK_NAME);
     fs_err::write(&config, config_text)?;
-    fs_err::write(&hook, hooks::pre_synth_hook(&hbm_indices))?;
+    fs_err::write(&hook, hooks::pre_synth_hook())?;
     fs_err::write(
         &place_hook,
-        hooks::pre_place_hook(floorplan_xdc.is_some(), !hbm_indices.is_empty()),
+        hooks::pre_place_hook(
+            floorplan_xdc
+                .is_some()
+                .then_some(prepared_cfg.instance.as_str()),
+            has_hbm,
+            job.platform.p2p_mbox_slr,
+            has_p2p,
+        ),
     )?;
     let floorplan_xdc = floorplan_xdc
         .as_ref()
@@ -177,9 +191,13 @@ fn prepare_link(job: &SlashLinkJob) -> Result<PreparedLink> {
             Ok::<_, XilinxError>(destination)
         })
         .transpose()?;
-    let timing_report = match job.mode {
-        SlashLinkMode::Hardware => Some(routed_timing_report(&output)?),
-        SlashLinkMode::Simulation => None,
+    let (timing_report, clock_slack, control_coverage) = match job.mode {
+        SlashLinkMode::Hardware => (
+            Some(routed_timing_report(&output)?),
+            Some(clock_slack_report(&output)?),
+            Some(work.join(hooks::CONTROL_COVERAGE_NAME)),
+        ),
+        SlashLinkMode::Simulation => (None, None, None),
     };
     Ok(PreparedLink {
         output,
@@ -190,7 +208,10 @@ fn prepare_link(job: &SlashLinkJob) -> Result<PreparedLink> {
         hook,
         place_hook,
         floorplan_xdc,
+        has_hbm,
         timing_report,
+        clock_slack,
+        control_coverage,
     })
 }
 
@@ -225,8 +246,15 @@ fn build_invocation(job: &SlashLinkJob, prepared: &PreparedLink, vivado: &str) -
         invocation.uploads.push(xdc.clone());
     }
     invocation.downloads = vec![prepared.output.clone()];
-    if let Some(timing_report) = &prepared.timing_report {
-        invocation.downloads.push(timing_report.clone());
+    for artifact in [
+        &prepared.timing_report,
+        &prepared.clock_slack,
+        &prepared.control_coverage,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        invocation.downloads.push(artifact.clone());
     }
     invocation
 }
@@ -261,71 +289,121 @@ fn finish_link(
         )));
     }
     let requested_hz = requested_hz(job.target_mhz);
-    let (timing, timing_report, fixed_wns_ns, recorded_mhz) = match job.mode {
+    let boundary_clock_mhz = system_map.boundary_clock_hz.map(hz_to_mhz);
+    let resolved = match job.mode {
         SlashLinkMode::Hardware => {
-            let timing_report = prepared.timing_report.clone().ok_or_else(|| {
-                slash_error("hardware link preparation produced no routed timing report path")
-            })?;
-            validate_input(
-                &timing_report,
-                "SLASH routed timing report",
-                XilinxError::SlashLink,
-            )?;
-            let report = fs_err::read_to_string(&timing_report)?;
-            let timing = parse_named_clock_timing_summary(&report, KERNEL_CLOCK)?;
-            let fixed_wns_ns = parse_named_clock_wns(&report, FIXED_CLOCK)?;
-            let kernel_whs_ns = parse_named_clock_whs(&report, KERNEL_CLOCK)?;
-            let clock_hz = recorded_clock_hz(requested_hz, &timing)?;
-            if system_map.clock_hz != clock_hz {
-                vbin::rewrite_clock(&prepared.output, clock_hz)?;
-            }
-            if clock_hz < requested_hz {
-                log::warn!(
-                    "SLASH routed kernel timing did not meet {} MHz; recording {:.6} MHz in `{}`",
-                    job.target_mhz,
-                    hz_to_mhz(clock_hz),
-                    prepared.output,
-                );
-            }
-            if kernel_whs_ns < 0.0 {
-                log::warn!(
-                    "SLASH kernel clock `{KERNEL_CLOCK}` has hold WHS {kernel_whs_ns:.3} ns; \
-                     the vbin is retained without clock derating",
-                );
-            }
-            if fixed_wns_ns < 0.0 {
-                log::warn!(
-                    "SLASH fixed domain `{FIXED_CLOCK}` has WNS {fixed_wns_ns:.3} ns; \
-                     leaving shell timing unchanged",
-                );
-            }
-            (
-                Some(timing),
-                Some(timing_report),
-                Some(fixed_wns_ns),
-                hz_to_mhz(clock_hz),
-            )
+            resolve_hardware_timing(job, &prepared, &system_map, requested_hz)?
         }
-        SlashLinkMode::Simulation => (None, None, None, hz_to_mhz(requested_hz)),
+        SlashLinkMode::Simulation => ResolvedTiming {
+            timing: None,
+            timing_report: None,
+            fixed_wns_ns: None,
+            recorded_mhz: hz_to_mhz(requested_hz),
+        },
     };
 
     write_metrics(
         &prepared.work.join(METRICS_NAME),
         job.platform,
         job.target_mhz,
-        recorded_mhz,
-        timing.as_ref(),
-        fixed_wns_ns,
-        timing_report.as_deref(),
+        resolved.recorded_mhz,
+        boundary_clock_mhz,
+        resolved.timing.as_ref(),
+        resolved.fixed_wns_ns,
+        resolved.timing_report.as_deref(),
     )?;
     Ok(LinkOutput {
         bitstream: prepared.output,
         requested_mhz: job.target_mhz,
-        recorded_mhz,
-        timing,
-        timing_report,
+        recorded_mhz: resolved.recorded_mhz,
+        timing: resolved.timing,
+        timing_report: resolved.timing_report,
         stdout: tool_output.stdout,
         stderr: tool_output.stderr,
+    })
+}
+
+struct ResolvedTiming {
+    timing: Option<KernelTiming>,
+    timing_report: Option<Utf8PathBuf>,
+    fixed_wns_ns: Option<f64>,
+    recorded_mhz: f64,
+}
+
+fn resolve_hardware_timing(
+    job: &SlashLinkJob,
+    prepared: &PreparedLink,
+    system_map: &vbin::SystemMap,
+    requested_hz: u64,
+) -> Result<ResolvedTiming> {
+    if job.platform.shell == "compute" && prepared.has_hbm && system_map.boundary_clock_hz.is_none()
+    {
+        return Err(slash_error(format!(
+            "SLASH compute hardware vbin `{}` has HBM bindings but is missing \
+             `<BoundaryClockFrequency>` in `system_map.xml`",
+            prepared.output
+        )));
+    }
+    let timing_report = prepared.timing_report.clone().ok_or_else(|| {
+        slash_error("hardware link preparation produced no routed timing report path")
+    })?;
+    validate_input(
+        &timing_report,
+        "SLASH routed timing report",
+        XilinxError::SlashLink,
+    )?;
+    let report = fs_err::read_to_string(&timing_report)?;
+    let timing = parse_named_clock_timing_summary(&report, KERNEL_CLOCK)?;
+    let mut excluded_clocks = vec![KERNEL_CLOCK.to_string()];
+    if let Some(clock_slack_path) = &prepared.clock_slack {
+        validate_input(
+            clock_slack_path,
+            "SLASH clock slack summary",
+            XilinxError::SlashLink,
+        )?;
+        let clock_slack_text = fs_err::read_to_string(clock_slack_path)?;
+        let include_boundary =
+            job.platform.shell == "compute" || system_map.boundary_clock_hz.is_some();
+        for clock in parse_scalable_clock_names(&clock_slack_text, include_boundary)? {
+            if !excluded_clocks.contains(&clock) {
+                excluded_clocks.push(clock);
+            }
+        }
+    }
+    let excluded_refs: Vec<&str> = excluded_clocks.iter().map(String::as_str).collect();
+    let fixed_wns_ns = parse_worst_other_clock_wns(&report, &excluded_refs)?;
+    let kernel_whs_ns = parse_named_clock_whs(&report, KERNEL_CLOCK)?;
+    let clock_hz = recorded_clock_hz(requested_hz, &timing)?;
+    if system_map.clock_hz != clock_hz {
+        vbin::rewrite_clock(&prepared.output, clock_hz)?;
+    }
+    if clock_hz < requested_hz {
+        log::warn!(
+            "SLASH routed kernel timing did not meet {} MHz; recording {:.6} MHz in `{}`",
+            job.target_mhz,
+            hz_to_mhz(clock_hz),
+            prepared.output,
+        );
+    }
+    if kernel_whs_ns < 0.0 {
+        log::warn!(
+            "SLASH kernel clock `{KERNEL_CLOCK}` has hold WHS {kernel_whs_ns:.3} ns; \
+             the vbin is retained without clock derating",
+        );
+    }
+    if let Some(fixed_wns_ns) = fixed_wns_ns {
+        if fixed_wns_ns < 0.0 {
+            log::warn!(
+                "SLASH fixed shell clock domain has WNS {fixed_wns_ns:.3} ns; \
+                 leaving shell timing unchanged",
+            );
+        }
+    }
+    Ok(ResolvedTiming {
+        timing: Some(timing),
+        timing_report: Some(timing_report),
+        fixed_wns_ns,
+        recorded_mhz: hz_to_mhz(clock_hz),
     })
 }
 
@@ -353,7 +431,7 @@ fn validate_job(job: &SlashLinkJob) -> Result<()> {
     Ok(())
 }
 
-fn routed_timing_report(output: &Utf8Path) -> Result<Utf8PathBuf> {
+fn slash_rm_report(output: &Utf8Path, prefix: &str) -> Result<Utf8PathBuf> {
     let stem = output
         .file_stem()
         .ok_or_else(|| slash_error(format!("SLASH output `{output}` has no file stem")))?;
@@ -375,7 +453,60 @@ fn routed_timing_report(output: &Utf8Path) -> Result<Utf8PathBuf> {
     }
     Ok(Utf8PathBuf::from(format!("{output}.prj"))
         .join("slash_rm")
-        .join(format!("report_timing_{project}.txt")))
+        .join(format!("{prefix}_{project}.txt")))
+}
+
+fn routed_timing_report(output: &Utf8Path) -> Result<Utf8PathBuf> {
+    slash_rm_report(output, "report_timing")
+}
+
+fn clock_slack_report(output: &Utf8Path) -> Result<Utf8PathBuf> {
+    slash_rm_report(output, "clock_slack")
+}
+
+fn parse_scalable_clock_names(text: &str, include_boundary: bool) -> Result<Vec<String>> {
+    let mut clocks = Vec::new();
+    for (index, raw_line) in text.lines().enumerate() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let [role, clock, period, slack]: [&str; 4] = line
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .try_into()
+            .map_err(|_| {
+                slash_error(format!(
+                    "malformed SLASH clock slack line {}: `{line}`",
+                    index + 1
+                ))
+            })?;
+        let period_ok = period
+            .parse::<f64>()
+            .is_ok_and(|v| v.is_finite() && v > 0.0);
+        let slack_ok = slack.parse::<f64>().is_ok_and(f64::is_finite);
+        if !period_ok || !slack_ok {
+            return Err(slash_error(format!(
+                "invalid period/slack in SLASH clock slack line {}: `{line}`",
+                index + 1
+            )));
+        }
+        match role {
+            "user" => clocks.push(clock.to_string()),
+            "boundary" => {
+                if include_boundary {
+                    clocks.push(clock.to_string());
+                }
+            }
+            other => {
+                return Err(slash_error(format!(
+                    "unknown SLASH clock slack role `{other}` on line {}",
+                    index + 1
+                )));
+            }
+        }
+    }
+    Ok(clocks)
 }
 
 fn recorded_clock_hz(requested_hz: u64, timing: &KernelTiming) -> Result<u64> {
@@ -419,6 +550,8 @@ struct LinkMetrics<'a> {
     requested_mhz: u32,
     recorded_mhz: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    boundary_clock_mhz: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     kernel_wns_ns: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     kernel_fmax_mhz: Option<f64>,
@@ -430,11 +563,16 @@ struct LinkMetrics<'a> {
     timing_report: Option<&'a Utf8Path>,
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "serializes the flat link-metrics.json record from resolved fields"
+)]
 fn write_metrics(
     path: &Utf8Path,
     platform: &crate::SlashPlatform,
     requested_mhz: u32,
     recorded_mhz: f64,
+    boundary_clock_mhz: Option<f64>,
     timing: Option<&KernelTiming>,
     fixed_domain_wns_ns: Option<f64>,
     timing_report: Option<&Utf8Path>,
@@ -444,6 +582,7 @@ fn write_metrics(
         shell_type: platform.shell,
         requested_mhz,
         recorded_mhz,
+        boundary_clock_mhz,
         kernel_wns_ns: timing.map(|timing| timing.wns_ns),
         kernel_fmax_mhz: timing.map(|timing| timing.fmax_mhz),
         timing_closed: timing.map(|timing| timing.wns_ns >= 0.0),
@@ -474,17 +613,23 @@ mod tests {
 
     fn assert_registered_placement_hooks(work: &Utf8Path) {
         let hook = fs_err::read_to_string(work.join("tapa_pre_synth.tcl")).expect("hook");
-        assert!(hook.contains("STEPS.PLACE_DESIGN.TCL.PRE"));
+        assert!(hook.contains("STEPS.OPT_DESIGN.TCL.POST"));
         assert!(hook.contains("add_files -fileset utils_1"));
-        assert!(hook.contains("set selected [list 0 1 2]"));
+        assert!(!hook.contains("STEPS.PLACE_DESIGN.TCL.PRE"));
+        assert!(!hook.contains("tapa_hbm_slice"));
         let place_hook =
             fs_err::read_to_string(work.join("tapa_pre_place.tcl")).expect("placement hook");
         assert!(place_hook.contains("USER_SLR_ASSIGNMENT SLR2"));
+        assert!(place_hook.contains("reset_property -quiet USER_SLR_ASSIGNMENT"));
         assert!(place_hook.contains("source [file join $tapa_place_hook_dir floorplan.xdc]"));
     }
 
     fn service() -> &'static crate::SlashPlatform {
         crate::find_slash_platform("slash_v80_service").expect("service")
+    }
+
+    fn compute() -> &'static crate::SlashPlatform {
+        crate::find_slash_platform("slash_v80_compute").expect("compute")
     }
 
     fn read_metrics(work: &Utf8Path) -> serde_json::Value {
@@ -497,21 +642,22 @@ mod tests {
         // These historical reports use tapa_user_clk; production uses user_clk.
         let vadd = fs_err::read_to_string(fixture("vadd-routed-timing.rpt")).expect("vadd report");
         let timing = parse_named_clock_timing_summary(&vadd, "tapa_user_clk").expect("kernel row");
-        let fixed_wns_ns = parse_named_clock_wns(&vadd, FIXED_CLOCK).expect("fixed row");
+        let fixed_wns_ns =
+            parse_worst_other_clock_wns(&vadd, &["tapa_user_clk"]).expect("fixed row");
         assert_eq!(timing.reported_target_period_ns, 3.333);
         assert_eq!(timing.wns_ns, 0.006);
         assert!(timing.fmax_mhz > 300.0);
-        assert_eq!(fixed_wns_ns, -0.592);
+        assert_eq!(fixed_wns_ns, Some(-0.592));
         assert!(vadd.contains("Timing constraints are not met"));
 
         let callipepla = fs_err::read_to_string(fixture("callipepla-routed-timing.rpt"))
             .expect("Callipepla report");
         let timing = parse_named_clock_timing_summary(&callipepla, "tapa_user_clk")
             .expect("negative kernel slack is data");
-        let fixed_wns_ns =
-            parse_named_clock_wns(&callipepla, FIXED_CLOCK).expect("negative fixed slack is data");
+        let fixed_wns_ns = parse_worst_other_clock_wns(&callipepla, &["tapa_user_clk"])
+            .expect("negative fixed slack is data");
         assert_eq!(timing.wns_ns, -5.529);
-        assert_eq!(fixed_wns_ns, -1.023);
+        assert_eq!(fixed_wns_ns, Some(-1.023));
     }
 
     #[test]
@@ -521,6 +667,8 @@ mod tests {
         let work = root.join("work").join("link");
         let output_path = root.join("vadd.hw.vbin");
         let report_path = routed_timing_report(&output_path).expect("report path");
+        let slack_path = clock_slack_report(&output_path).expect("clock slack path");
+        let coverage_path = work.join(hooks::CONTROL_COVERAGE_NAME);
         let floorplan = root.join("floorplan-input.xdc");
         fs_err::write(&floorplan, "# floorplan\n").expect("write floorplan");
         let config = root.join("vadd.cfg");
@@ -551,7 +699,10 @@ mod tests {
         assert!(args
             .windows(2)
             .any(|pair| pair == ["--vivado", "/tool-host/bin/vivado"]));
-        assert_eq!(call.downloads, vec![output_path, report_path]);
+        assert_eq!(
+            call.downloads,
+            vec![output_path, report_path, slack_path, coverage_path]
+        );
         assert_eq!(call.uploads.len(), 6);
         assert!(args
             .windows(2)
@@ -607,7 +758,10 @@ mod tests {
             hook: work.join(hooks::HOOK_NAME),
             place_hook: work.join(hooks::PLACE_HOOK_NAME),
             floorplan_xdc: None,
+            has_hbm: true,
             timing_report: Some(report_path.clone()),
+            clock_slack: None,
+            control_coverage: None,
         };
 
         let result = finish_link(
@@ -641,10 +795,162 @@ mod tests {
         assert_eq!(metrics["shell_type"], "service");
         assert_eq!(metrics["requested_mhz"], 300);
         assert_eq!(metrics["recorded_mhz"], result.recorded_mhz);
+        assert!(metrics.get("boundary_clock_mhz").is_none());
         assert_eq!(metrics["kernel_wns_ns"], -5.529);
         assert_eq!(metrics["fixed_domain_wns_ns"], -1.023);
         assert_eq!(metrics["timing_closed"], false);
         assert_eq!(metrics["timing_report"], report_path.as_str());
+    }
+
+    #[test]
+    fn compute_finish_link_accepts_boundary_clock_without_service_wizard() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = crate::util::utf8(temp.path());
+        let work = root.join("work").join("link");
+        fs_err::create_dir_all(&work).expect("link work directory");
+        let output = root.join("vadd.compute.vbin");
+        {
+            let file = fs_err::File::create(&output).expect("create tar");
+            let mut tar = tar::Builder::new(file);
+            let xml = br#"<?xml version="1.0" encoding="utf-8"?>
+<SystemMap>
+  <Platform>Hardware</Platform>
+  <ShellType>compute</ShellType>
+  <ClockFrequency>300000000</ClockFrequency>
+  <BoundaryClockFrequency>410000000</BoundaryClockFrequency>
+</SystemMap>
+"#;
+            let mut header = tar::Header::new_gnu();
+            header.set_size(xml.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            tar.append_data(&mut header, "system_map.xml", &xml[..])
+                .expect("append system_map.xml");
+            tar.finish().expect("finish tar");
+        }
+        let report_path = root.join("compute-routed-timing.rpt");
+        let report = fs_err::read_to_string(fixture("vadd-routed-timing.rpt"))
+            .expect("timing fixture")
+            .replace("tapa_user_clk", KERNEL_CLOCK)
+            .replace("clk_wizard_0_clk_out1_1", "dynamic_boundary_clk_7");
+        fs_err::write(&report_path, report).expect("stage compute timing report");
+        let clock_slack_path = root.join("clock_slack_vadd_compute.txt");
+        fs_err::write(
+            &clock_slack_path,
+            "user user_clk 3.333 0.006\nboundary dynamic_boundary_clk_7 2.222 -0.592\n",
+        )
+        .expect("stage clock slack");
+        let job = SlashLinkJob {
+            platform: compute(),
+            package: root.join("vadd-package.zip"),
+            config: root.join("vadd.cfg"),
+            output: output.clone(),
+            work_dir: work.clone(),
+            slashkit: "/tool-host/bin/slashkit".into(),
+            vivado: "vivado".into(),
+            jobs: 1,
+            target_mhz: 300,
+            floorplan_xdc: None,
+            mode: SlashLinkMode::Hardware,
+        };
+        let prepared = PreparedLink {
+            output: output.clone(),
+            work: work.clone(),
+            ip: work.join("ip"),
+            hls_data: root.join("work").join("hls_data.json"),
+            config: work.join("config.cfg"),
+            hook: work.join(hooks::HOOK_NAME),
+            place_hook: work.join(hooks::PLACE_HOOK_NAME),
+            floorplan_xdc: None,
+            has_hbm: true,
+            timing_report: Some(report_path),
+            clock_slack: Some(clock_slack_path),
+            control_coverage: None,
+        };
+        let result = finish_link(
+            &job,
+            prepared,
+            ToolOutput {
+                exit_code: 0,
+                stdout: "linked".into(),
+                stderr: String::new(),
+            },
+        )
+        .expect("compute link succeeds without clk_wizard_0_clk_out1_1");
+        assert_eq!(result.recorded_mhz, 300.0);
+        let map = vbin::read_system_map(&output).expect("read compute map");
+        assert_eq!(map.boundary_clock_hz, Some(410_000_000));
+        let metrics = read_metrics(&work);
+        assert_eq!(metrics["platform"], "slash_v80_compute");
+        assert_eq!(metrics["shell_type"], "compute");
+        assert_eq!(metrics["boundary_clock_mhz"], 410.0);
+        assert!(
+            metrics.get("fixed_domain_wns_ns").is_none(),
+            "scalable boundary clock from clock_slack must not be misreported as fixed_domain_wns_ns"
+        );
+    }
+
+    #[test]
+    fn compute_finish_link_rejects_hbm_hardware_without_boundary_clock() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = crate::util::utf8(temp.path());
+        let work = root.join("work").join("link");
+        fs_err::create_dir_all(&work).expect("link work directory");
+        let missing_boundary_output = root.join("vadd.missing_boundary.vbin");
+        {
+            let file = fs_err::File::create(&missing_boundary_output).expect("create tar");
+            let mut tar = tar::Builder::new(file);
+            let xml = br#"<?xml version="1.0" encoding="utf-8"?>
+<SystemMap>
+  <Platform>Hardware</Platform>
+  <ShellType>compute</ShellType>
+  <ClockFrequency>300000000</ClockFrequency>
+</SystemMap>
+"#;
+            let mut header = tar::Header::new_gnu();
+            header.set_size(xml.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            tar.append_data(&mut header, "system_map.xml", &xml[..])
+                .expect("append system_map.xml");
+            tar.finish().expect("finish tar");
+        }
+        let job = SlashLinkJob {
+            platform: compute(),
+            package: root.join("vadd-package.zip"),
+            config: root.join("vadd.cfg"),
+            output: missing_boundary_output.clone(),
+            work_dir: work.clone(),
+            slashkit: "/tool-host/bin/slashkit".into(),
+            vivado: "vivado".into(),
+            jobs: 1,
+            target_mhz: 300,
+            floorplan_xdc: None,
+            mode: SlashLinkMode::Hardware,
+        };
+        finish_link(
+            &job,
+            PreparedLink {
+                output: missing_boundary_output,
+                work,
+                ip: root.join("ip"),
+                hls_data: root.join("hls_data.json"),
+                config: root.join("config.cfg"),
+                hook: root.join(hooks::HOOK_NAME),
+                place_hook: root.join(hooks::PLACE_HOOK_NAME),
+                floorplan_xdc: None,
+                has_hbm: true,
+                timing_report: None,
+                clock_slack: None,
+                control_coverage: None,
+            },
+            ToolOutput {
+                exit_code: 0,
+                stdout: "linked".into(),
+                stderr: String::new(),
+            },
+        )
+        .expect_err("HBM compute hardware vbin without BoundaryClockFrequency must fail");
     }
 
     #[test]
@@ -709,7 +1015,10 @@ mod tests {
             hook: work.join(hooks::HOOK_NAME),
             place_hook: work.join(hooks::PLACE_HOOK_NAME),
             floorplan_xdc: None,
+            has_hbm: false,
             timing_report: None,
+            clock_slack: None,
+            control_coverage: None,
         };
 
         let result = finish_link(

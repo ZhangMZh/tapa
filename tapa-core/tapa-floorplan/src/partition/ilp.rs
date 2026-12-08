@@ -996,7 +996,7 @@ fn complete_assignment(graph: &FloorGraph, placements: &[Coor]) -> Result<Assign
         }
         let cell = (slot.dl_x, slot.dl_y);
         regions.push(cell);
-        if vertex.materialize {
+        if vertex.materialize || vertex.area != Area::default() {
             let entry = slot_usage.entry(cell).or_default();
             *entry = entry.checked_add(vertex.area).ok_or_else(|| {
                 IlpError::InvalidSolution(format!(

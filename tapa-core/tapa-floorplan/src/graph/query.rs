@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use tapa_ir::transforms::FlatProjection;
-use tapa_ir::{MemoryBank, TaskGraph};
+use tapa_ir::{MemoryBank, P2pStreamBinding, TaskGraph};
 
 use super::build::FloorGraphBuilder;
 use super::validate::{occupied_rtl_names, validate_sanitized_instance_names};
@@ -134,7 +134,16 @@ impl FloorGraph {
         control: Option<ControlInterface>,
         global_anchor: Option<&str>,
     ) -> Result<Self, GraphError> {
-        Self::build_with_scopes(flat, memory, &BTreeSet::new(), control, global_anchor, None)
+        Self::build_with_scopes(
+            flat,
+            memory,
+            &BTreeSet::new(),
+            false,
+            &[],
+            control,
+            global_anchor,
+            None,
+        )
     }
 
     /// Build from the shared physical projection, retaining original upper
@@ -145,6 +154,8 @@ impl FloorGraph {
         projection: &FlatProjection,
         memory: &[MemoryInterface],
         noc: &BTreeSet<MemoryBank>,
+        reserve_p2p_terminal: bool,
+        p2p_streams: &[P2pStreamBinding],
         control: Option<ControlInterface>,
         global_anchor: Option<&str>,
     ) -> Result<Self, GraphError> {
@@ -152,6 +163,8 @@ impl FloorGraph {
             &projection.flat,
             memory,
             noc,
+            reserve_p2p_terminal,
+            p2p_streams,
             control,
             global_anchor,
             Some(projection),
@@ -161,10 +174,16 @@ impl FloorGraph {
     /// Orchestration only — build-graph → cluster → interfaces → finish. The
     /// step order fixes vertex/edge insertion order, which feeds the
     /// canonical placement-model fingerprint; do not re-order.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal constructor receiving the staged memory, NoC, P2P, and control views"
+    )]
     fn build_with_scopes(
         flat: &TaskGraph,
         memory: &[MemoryInterface],
         noc: &BTreeSet<MemoryBank>,
+        reserve_p2p_terminal: bool,
+        p2p_streams: &[P2pStreamBinding],
         control: Option<ControlInterface>,
         global_anchor: Option<&str>,
         projection: Option<&FlatProjection>,
@@ -184,6 +203,7 @@ impl FloorGraph {
         let streams = builder.cluster_internal_fifos(flat, top)?;
 
         let axi_nets = builder.add_memory_interfaces(flat, top, memory, noc)?;
+        builder.add_p2p_mbox_interface(top, reserve_p2p_terminal, p2p_streams)?;
 
         let has_children = projection.map_or(!top.tasks.is_empty(), |projection| {
             projection.occurrences.len() > 1

@@ -294,7 +294,11 @@ fn run_vivado_packaging(
     let xml = emit_kernel_xml(&inputs.kernel_xml)?;
     std::fs::write(&kernel_xml_path, xml.as_bytes())?;
 
-    let s_axi = [S_AXI_NAME.to_string()];
+    let s_axi = if inputs.kernel_xml.has_s_axi_control() {
+        vec![S_AXI_NAME.to_string()]
+    } else {
+        Vec::new()
+    };
     let m_axi = m_axi_port_names(&inputs.kernel_xml);
     let axis = axis_port_names(&inputs.kernel_xml);
     let bus_ifaces = render_bus_ifaces(&s_axi, &axis, &m_axi, &inputs.m_axi_params)?;

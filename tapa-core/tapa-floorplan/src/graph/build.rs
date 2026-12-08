@@ -7,7 +7,8 @@ use tapa_ir::transforms::FlatProjection;
 use tapa_ir::{
     floorplanned_fifo_storage_depth, global_controller_instance_name,
     local_controller_instance_name, scope_controller_instance_name, Area, AxiChannel, AxiEndpoint,
-    ControlChannel, FrameChannel, MemoryBank, TaskGraph,
+    ControlChannel, FrameChannel, MemoryBank, P2pMboxDirection, P2pStreamBinding, TaskGraph,
+    P2P_MBOX_TAG,
 };
 
 use crate::graph::floor_graph::{
@@ -20,6 +21,66 @@ use super::validate::{
     expected_memory_interfaces, occupied_rtl_names, reserve_axi_pipeline_names,
     reserve_generated_name, validate_control_names, validate_memory_interface_shape,
 };
+
+/// Transient terminal vertex representing the `S_P2P_PL_INI` subsystem inside
+/// `pblock_slash` on `slash_v80_compute` (`SLR1`).
+pub const P2P_MBOX_TERMINAL: &str = "__tapa_p2p_mbox";
+
+/// Always-present `SLR1` RM infrastructure on `slash_v80_compute` when
+/// `p2p_mbox` is unused (`p2p_pl_sc` + `p2p_pl_window_anchor` +
+/// `p2p_pl_default_uram` + `p2p_pl_default_uram_ctrl`), measured from Vivado
+/// 2025.1 post-synthesis reports.
+pub const P2P_COMPUTE_DEFAULT_AREA: Area = Area {
+    bram_18k: 0,
+    dsp: 0,
+    ff: 22_700,
+    lut: 14_500,
+    uram: 8,
+};
+
+/// Post-synthesis `SLR1` RM area on `slash_v80_compute` when `p2p_mbox_0` is
+/// active (`p2p_pl_sc` + `p2p_pl_window_anchor` + `p2p_mbox_0` +
+/// `guard_p2p_mbox_0_m_axi_host`), before optional `p2p_mbox_{out,in}_fifo`
+/// cells.
+pub const P2P_MBOX_CORE_AREA: Area = Area {
+    bram_18k: 15,
+    dsp: 0,
+    ff: 28_790,
+    lut: 18_319,
+    uram: 8,
+};
+
+const P2P_BRAM_FIFO_THRESHOLD: u32 = 32;
+const P2P_OUT_FIFO_BRAM_18K: u64 = 17; // 8 RAMB36 + 1 RAMB18 (TDATA + TKEEP + TLAST)
+const P2P_IN_FIFO_BRAM_18K: u64 = 15; // 7 RAMB36 + 1 RAMB18 (TDATA + TLAST)
+const P2P_FIFO_CTRL_LUT: u64 = 49;
+const P2P_FIFO_CTRL_FF: u64 = 53;
+
+/// Compute the `SLR1` RM resource reservation for `slash_v80_compute`.
+#[must_use]
+pub fn p2p_mbox_area(p2p_streams: &[P2pStreamBinding]) -> Area {
+    if p2p_streams.is_empty() {
+        return P2P_COMPUTE_DEFAULT_AREA;
+    }
+    let mut area = P2P_MBOX_CORE_AREA;
+    let mut seen = std::collections::BTreeSet::new();
+    for binding in p2p_streams {
+        if !seen.insert(binding.port.as_str()) {
+            continue;
+        }
+        if let Some(depth) = binding.fifo_depth {
+            area.lut += P2P_FIFO_CTRL_LUT;
+            area.ff += P2P_FIFO_CTRL_FF;
+            if depth > P2P_BRAM_FIFO_THRESHOLD {
+                area.bram_18k += match binding.direction {
+                    P2pMboxDirection::AxisOut => P2P_OUT_FIFO_BRAM_18K,
+                    P2pMboxDirection::AxisIn => P2P_IN_FIFO_BRAM_18K,
+                };
+            }
+        }
+    }
+    area
+}
 
 /// The widths flowing each way across one endpoint pair, accumulated while the
 /// graph is built and summed into a [`PlacementEdge`] at the end.
@@ -549,6 +610,73 @@ impl FloorGraphBuilder {
         });
         Ok(())
     }
+
+    /// Add the non-materialized `P2P_MBOX` terminal vertex and stream edges.
+    ///
+    /// On `slash_v80_compute` (`reserve_default_terminal = true`), `SLR1`
+    /// always hosts `p2p_pl_sc` + `p2p_pl_window_anchor` + either
+    /// `p2p_pl_default_uram*` (8 URAM) or `p2p_mbox_0` (8 URAM + 15 `BRAM_18K`
+    /// plus `p2p_mbox_{out,in}_fifo`), and any connected top stream port adds
+    /// an edge of `port.stream_payload_width() + 2` bits.
+    pub(super) fn add_p2p_mbox_interface(
+        &mut self,
+        top: &tapa_ir::Task,
+        reserve_default_terminal: bool,
+        p2p_streams: &[P2pStreamBinding],
+    ) -> Result<(), GraphError> {
+        if !reserve_default_terminal && p2p_streams.is_empty() {
+            return Ok(());
+        }
+        if self.index.contains_key(P2P_MBOX_TERMINAL) {
+            return Err(GraphError::DuplicateVertex(P2P_MBOX_TERMINAL.to_string()));
+        }
+        let terminal = self.vertices.len();
+        self.vertices.push(Vertex {
+            name: P2P_MBOX_TERMINAL.to_string(),
+            area: p2p_mbox_area(p2p_streams),
+            required_tag: Some(P2P_MBOX_TAG.to_string()),
+            materialize: false,
+            nmus: 0,
+        });
+        self.index.insert(P2P_MBOX_TERMINAL.to_string(), terminal);
+
+        for binding in p2p_streams {
+            let port_name = &binding.port;
+            let port = top
+                .ports
+                .iter()
+                .find(|port| port.name == *port_name && port.cat.is_stream())
+                .ok_or_else(|| GraphError::UnknownP2pMboxPort(port_name.clone()))?;
+            let edge_width = port
+                .stream_payload_width()
+                .checked_add(2)
+                .ok_or_else(|| GraphError::PlacementWidthOverflow(port_name.clone()))?;
+            let Some(fifo) = top.fifos.get(port_name) else {
+                continue;
+            };
+            let src = resolve_fifo_endpoint(
+                &self.task_endpoints,
+                port_name,
+                "producer",
+                fifo.produced_by.as_ref(),
+            )?;
+            let dst = resolve_fifo_endpoint(
+                &self.task_endpoints,
+                port_name,
+                "consumer",
+                fifo.consumed_by.as_ref(),
+            )?;
+            if let Some(consumer) = dst {
+                self.add_placement_width(terminal, consumer, edge_width)
+                    .ok_or_else(|| GraphError::PlacementWidthOverflow(port_name.clone()))?;
+            }
+            if let Some(producer) = src {
+                self.add_placement_width(producer, terminal, edge_width)
+                    .ok_or_else(|| GraphError::PlacementWidthOverflow(port_name.clone()))?;
+            }
+        }
+        Ok(())
+    }
 }
 
 fn control_launch_width(
@@ -660,7 +788,7 @@ pub(super) fn index_fifo_arg_widths<'a>(
             &mut entry.consumer
         };
         // Preserve the first binding on each side for incomplete topology.
-        side.get_or_insert(port.width);
+        side.get_or_insert(port.stream_payload_width());
     }
     index
 }

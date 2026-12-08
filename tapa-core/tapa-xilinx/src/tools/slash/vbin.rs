@@ -17,6 +17,7 @@ pub(super) struct SystemMap {
     pub platform: String,
     pub shell_type: String,
     pub clock_hz: u64,
+    pub boundary_clock_hz: Option<u64>,
 }
 
 pub(super) fn read_system_map(path: &Utf8Path) -> Result<SystemMap> {
@@ -53,6 +54,7 @@ fn system_map_from_tar(reader: impl Read) -> Result<SystemMap> {
         platform: parsed.platform,
         shell_type: parsed.shell_type.unwrap_or_else(|| "service".to_owned()),
         clock_hz: parsed.clock_frequency,
+        boundary_clock_hz: parsed.boundary_clock_frequency.filter(|&hz| hz > 0),
     })
 }
 
@@ -64,6 +66,8 @@ struct SystemMapXml {
     platform: String,
     #[serde(rename = "ClockFrequency")]
     clock_frequency: u64,
+    #[serde(rename = "BoundaryClockFrequency", default)]
+    boundary_clock_frequency: Option<u64>,
 }
 
 /// Rewrite only ClockFrequency, preserving every other archive member and
@@ -227,5 +231,24 @@ mod tests {
         assert!(text.contains("<BaseAddress>0x20200000000</BaseAddress>"));
         assert!(!text.contains("020200010000"));
         assert!(text.contains("<ClockFrequency>200000000</ClockFrequency>"));
+    }
+
+    #[test]
+    fn preserves_boundary_clock_frequency_when_rewriting_user_clock() {
+        let xml = br#"<?xml version="1.0" encoding="utf-8"?>
+<SystemMap>
+  <Platform>Hardware</Platform>
+  <ShellType>compute</ShellType>
+  <ClockFrequency>300000000</ClockFrequency>
+  <BoundaryClockFrequency>415000000</BoundaryClockFrequency>
+</SystemMap>
+"#;
+        let rewritten = rewrite_system_map(xml, 250_000_000).expect("rewrite XML");
+        let text = String::from_utf8(rewritten).expect("UTF-8");
+        assert!(text.contains("<ClockFrequency>250000000</ClockFrequency>"));
+        assert!(text.contains("<BoundaryClockFrequency>415000000</BoundaryClockFrequency>"));
+        let parsed: SystemMapXml = quick_xml::de::from_str(&text).expect("parse rewritten");
+        assert_eq!(parsed.clock_frequency, 250_000_000);
+        assert_eq!(parsed.boundary_clock_frequency, Some(415_000_000));
     }
 }

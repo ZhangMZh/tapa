@@ -216,7 +216,7 @@ alone.
 The other steps (`analyze`, `synth`, `pack`) work on parts supported by Vitis
 HLS; only floorplanning has this restricted device table.
 
-Following TAPA's coarse-grained floorplan model (TRETS 2023, Section 4.1), each V80 table uses one slot per physical SLR in a 1-column by 3-row grid. Its `area` values represent the capacity exposed to the SLASH reconfigurable module after applying `pblock_slash`; the service shell exposes 96 URAM sites in SLR1 and 496 in SLR2. All five resource classes constrain placement; for example, a 512-URAM design cannot assign every URAM hierarchy to SLR2. SLR0 has no TAPA RM placement region in the service shell. HBM ports are anchored to SLR2. DDR and control ports are anchored to the SLR of their RM-side NoC site: in the service shell, `DDR[1]` is in SLR1 while `DDR[0]`, `DDR[2]`, `DDR[3]` and the control port are in SLR2; in the compute shell, `DDR[3]`–`DDR[11]` are in SLR1 while `DDR[0]`–`DDR[2]` and the control port are in SLR2. The V80 XDC assigns task and pipeline hierarchy roots with `USER_SLR_ASSIGNMENT`, letting their descendants inherit placement without duplicate RAM accounting. It retains the SLR/NOC and logic/DSP ranges, omits explicit BRAM/URAM site ranges, and clips generated slot ranges to `pblock_slash`. The service shell's two SLR boundaries each have an 18,870-SLL capacity in the routed shell report.
+Following TAPA's coarse-grained floorplan model (TRETS 2023, Section 4.1), each V80 table uses one slot per physical SLR in a 1-column by 3-row grid. Its `area` values represent the capacity exposed to the SLASH reconfigurable module after applying `pblock_slash`; the service shell exposes 96 URAM sites in SLR1 and 496 in SLR2, while the compute shell exposes 384 in SLR0, 511 in SLR1, and 456 in SLR2 (after excluding the static HBM strip). All five resource classes constrain placement; for example, a 512-URAM design cannot assign every URAM hierarchy to SLR2. SLR0 has no TAPA RM placement region in the service shell. HBM ports are anchored to SLR2. DDR and control ports are anchored to the SLR of their RM-side NoC site: in the service shell, `DDR[1]` and `DDR[3]` are in SLR1 while `DDR[0]`, `DDR[2]`, and the control port are in SLR2; in the compute shell, `DDR[2]`, `DDR[9]`, and the control port are in SLR2 while the remaining ten `DDR` ports are in SLR1. The V80 XDC assigns task and pipeline hierarchy roots with `USER_SLR_ASSIGNMENT`, letting their descendants inherit placement without duplicate RAM accounting. Each SLR boundary's `wire_cap` subtracts the static shell's routed SLL usage from the 18,870-SLL physical capacity (leaving 18,869 and 18,868 SLLs on service, and 18,655 and 18,689 SLLs on compute).
 
 The 64 `HBM[n]` tags name SLASH AXI endpoints (`HBM_AXI_00`–`HBM_AXI_63`); they are not a claim that V80 has 64 HBM pseudo-channels. AVED describes 32 pseudo-channels, while the exact endpoint-to-pseudo-channel pairing is a property of the installed SLASH service shell. AVED places the HBM_NMUs across the top of SLR2. The RM-side HBM terminal is therefore anchored in SLR2. The DDR and control terminals follow the RM-side NoC units of the routed shell, not the external DDR controllers or the nearest usable SLR, which keeps them out of static SLR0. This table models the RM-side slot anchor and SLR crossing budget; it does not model HNoC/VNoC/NPS routes, NoC bandwidth, or per-bank NoC locality. Vivado/SLASH implements and times those hard-NoC paths.
 
@@ -275,7 +275,7 @@ configuration instead (`nk=`, `sp=<instance>.m_axi_x:HBMn`, optional
 
 ### Optional flags (implementation / DSE)
 
-These run the floorplanned design through the device's implementation backend to measure Fmax. U-series devices use `v++ --link`; V80 uses SLASH to build the service-shell `.vbin`. They require a `xilinx-vitis` or `xilinx-slash` TAPA target, the exact platform used at synthesis, and Vivado plus either Vitis or SLASH (`slashkit`) on the tool host.
+These run the floorplanned design through the device's implementation backend to measure Fmax. U-series devices use `v++ --link`; V80 uses SLASH to build the selected shell's `.vbin`. They require a `xilinx-vitis` or `xilinx-slash` TAPA target, the exact platform used at synthesis, and Vivado plus either Vitis or SLASH (`slashkit`) on the tool host.
 
 | Flag | Description |
 |------|-------------|
@@ -342,7 +342,7 @@ package's recorded flow target picks the backend: `xilinx-vitis` runs
 `v++ --link` (and `v++ --package` with AI Engine sidecars, on a Versal
 platform such as the VCK5000, whose link makes an `.xsa`, or on the graph
 alone for a top on the AI Engine), `xilinx-slash` runs SLASH's `slashkit`
-against the service shell. Both run through the tool
+against the selected SLASH shell. Both run through the tool
 runner, so they execute on the `--remote-host` machine when one is configured.
 `xilinx-hls` has no link backend. A Vitis link takes the platform recorded
 in the package, so synthesize with `--platform`; an `.xo` link needs an
@@ -372,13 +372,14 @@ for the guided workflows.
 
 A SLASH link succeeds whenever slashkit produces a vbin: a missed kernel
 clock derates the recorded frequency with a warning instead of failing, and
-`link-metrics.json` records requested versus recorded MHz, the kernel WNS,
-and the pinned SLASH commit. A Vitis link reads the routed kernel timing from
-its post-route report and reports its WNS and Fmax; a missed kernel clock is
-scaled down by v++ to what the routed design achieves, and the link warns and
-reports that clock. A SLASH `--sim` link has no routed timing report — its
-metrics record the commit and the requested versus recorded MHz only. The
-`.zip` of a top on the AI Engine with no PL kernel
+`link-metrics.json` records the platform, shell type, requested versus recorded
+MHz (plus `boundary_clock_mhz` when `BoundaryClockFrequency` is present), the
+kernel WNS and Fmax, and any fixed-shell domain WNS. A Vitis link reads the
+routed kernel timing from its post-route report and reports its WNS and Fmax; a
+missed kernel clock is scaled down by v++ to what the routed design achieves,
+and the link warns and reports that clock. A SLASH `--sim` link has no routed
+timing report — its metrics record the platform identity and the requested
+versus recorded MHz only. The `.zip` of a top on the AI Engine with no PL kernel
 links the graph alone: it reports no kernel timing and leaves the `.xsa`
 beside the xclbin for packaging an SD image (see [AI Engine
 Tasks](../howto/aie.md#a-top-with-no-pl-kernel)). On a VCK5000 such a top

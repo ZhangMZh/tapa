@@ -39,12 +39,16 @@ pub(crate) const FLOORPLAN_CONNECTIVITY: &str = "floorplan-connectivity.ini";
 struct ConnectivityInput {
     pub bytes: Vec<u8>,
     pub bindings: MemoryBindings,
+    pub p2p_streams: Vec<tapa_ir::P2pStreamBinding>,
 }
 
-fn read_connectivity<E: std::fmt::Display>(
+fn read_connectivity<E>(
     path: Option<&Path>,
-    parse: impl FnOnce(&str) -> std::result::Result<MemoryBindings, E>,
-) -> Result<Option<ConnectivityInput>> {
+    parse: impl FnOnce(&str) -> std::result::Result<(MemoryBindings, Vec<tapa_ir::P2pStreamBinding>), E>,
+) -> Result<Option<ConnectivityInput>>
+where
+    E: std::fmt::Display,
+{
     let Some(path) = path else {
         return Ok(None);
     };
@@ -60,13 +64,17 @@ fn read_connectivity<E: std::fmt::Display>(
             path.display(),
         ))
     })?;
-    let bindings = parse(text).map_err(|error| {
+    let (bindings, p2p_streams) = parse(text).map_err(|error| {
         CliError::InvalidArg(format!(
             "invalid connectivity file `{}`: {error}",
             path.display(),
         ))
     })?;
-    Ok(Some(ConnectivityInput { bytes, bindings }))
+    Ok(Some(ConnectivityInput {
+        bytes,
+        bindings,
+        p2p_streams,
+    }))
 }
 
 fn memory_plan_inputs(
@@ -75,6 +83,7 @@ fn memory_plan_inputs(
     connectivity: Option<&ConnectivityInput>,
 ) -> Result<PlanInputs> {
     let bindings = connectivity.map(|input| &input.bindings);
+    let p2p_streams = connectivity.map_or_else(Vec::new, |input| input.p2p_streams.clone());
 
     if interfaces.is_empty() {
         if let Some(binding) = bindings.and_then(|bindings| bindings.iter().next()) {
@@ -83,7 +92,10 @@ fn memory_plan_inputs(
                 binding.endpoint,
             )));
         }
-        return Ok(PlanInputs::default());
+        return Ok(PlanInputs {
+            p2p_streams,
+            ..PlanInputs::default()
+        });
     }
 
     let bindings = bindings.ok_or_else(|| {
@@ -139,6 +151,7 @@ fn memory_plan_inputs(
 
     Ok(PlanInputs {
         memory,
+        p2p_streams,
         ..PlanInputs::default()
     })
 }
@@ -456,8 +469,22 @@ pub fn run(args: &FloorplanArgs, ctx: &CliContext) -> Result<()> {
         .as_deref()
         .and_then(tapa_xilinx::find_slash_platform)
     {
+        let slash_streams: Vec<&tapa_ir::Port> = state
+            .graph
+            .tasks
+            .get(&projection.flat.top)
+            .into_iter()
+            .flat_map(|task| task.ports.iter())
+            .filter(|port| port.cat.is_stream())
+            .collect();
+        if !slash_streams.is_empty() && args.connectivity.is_none() {
+            return Err(CliError::InvalidArg(
+                "floorplanning xilinx-slash top stream ports requires `--connectivity` with `stream_connect=p2p_mbox...`"
+                    .to_string(),
+            ));
+        }
         read_connectivity(args.connectivity.as_deref(), |text| {
-            let ports = interfaces
+            let mut ports = interfaces
                 .iter()
                 .map(|interface| tapa_xilinx::KernelXmlPort {
                     name: interface.endpoint.top_port.clone(),
@@ -467,15 +494,32 @@ pub fn run(args: &FloorplanArgs, ctx: &CliContext) -> Result<()> {
                     ctype: String::new(),
                 })
                 .collect::<Vec<_>>();
-            tapa_xilinx::connectivity::parse_slash_config(
+            for port in &slash_streams {
+                let category = if port.cat.is_input_stream() {
+                    tapa_xilinx::PortCategory::IStream
+                } else {
+                    tapa_xilinx::PortCategory::OStream
+                };
+                ports.push(tapa_xilinx::KernelXmlPort {
+                    name: port.name.clone(),
+                    category,
+                    width: port.width,
+                    port: String::new(),
+                    ctype: port.ctype.clone(),
+                });
+            }
+            tapa_xilinx::connectivity::parse_slash_connectivity(
                 text,
                 &projection.flat.top,
                 &ports,
                 platform,
             )
+            .map(|c| (c.memory, c.p2p_streams))
         })?
     } else {
-        read_connectivity(args.connectivity.as_deref(), parse_vitis_config)?
+        read_connectivity(args.connectivity.as_deref(), |text| {
+            parse_vitis_config(text).map(|bindings| (bindings, Vec::new()))
+        })?
     };
     let mut inputs = memory_plan_inputs(&projection.flat.top, &interfaces, connectivity.as_ref())?;
     inputs.projection = Some(projection.clone());
@@ -655,6 +699,7 @@ mod tests {
         ConnectivityInput {
             bytes: text.as_bytes().to_vec(),
             bindings: parse_vitis_config(text).expect("parse connectivity"),
+            p2p_streams: Vec::new(),
         }
     }
 
@@ -848,9 +893,11 @@ mod tests {
         let bytes = b"[connectivity]\r\n# keep this spelling\r\nsp=Top.mem:HBM[3]\r\n";
         fs_err::write(&source_path, bytes).expect("write connectivity");
 
-        let input = read_connectivity(Some(&source_path), parse_vitis_config)
-            .expect("read connectivity")
-            .expect("present");
+        let input = read_connectivity(Some(&source_path), |text| {
+            parse_vitis_config(text).map(|b| (b, Vec::new()))
+        })
+        .expect("read connectivity")
+        .expect("present");
         assert_eq!(input.bindings.len(), 1);
         publish_floorplan_after_update(dir.path(), "constraints", Some(&input.bytes), || Ok(()))
             .expect("publish");
@@ -870,8 +917,10 @@ mod tests {
         fs_err::write(&source_path, "[connectivity]\nsp=Top.mem:HBM[x]\n")
             .expect("write connectivity");
 
-        let error = read_connectivity(Some(&source_path), parse_vitis_config)
-            .expect_err("syntax must fail");
+        let error = read_connectivity(Some(&source_path), |text| {
+            parse_vitis_config(text).map(|b| (b, Vec::new()))
+        })
+        .expect_err("syntax must fail");
         assert!(matches!(error, CliError::InvalidArg(_)));
         assert!(!dir.path().join(FLOORPLAN_CONNECTIVITY).exists());
         assert!(!dir.path().join(FLOORPLAN_XDC).exists());
@@ -1120,5 +1169,27 @@ mod tests {
         )
         .expect_err("must require synth");
         assert!(matches!(err, CliError::Floorplan(_)));
+    }
+
+    #[test]
+    fn slash_platform_p2p_mbox_slr_matches_device_table() {
+        for platform in tapa_xilinx::SLASH_PLATFORMS {
+            let device = tapa_floorplan::device::select_device_with_shell(
+                platform.part_num,
+                Some(platform.shell),
+            )
+            .expect("device table for SLASH platform");
+            let tagged: Vec<u32> = device
+                .slots_with_tag(tapa_ir::P2P_MBOX_TAG)
+                .map(|slot| slot.y)
+                .collect();
+            assert_eq!(
+                tagged.as_slice(),
+                platform.p2p_mbox_slr.as_slice(),
+                "SlashPlatform `{}` p2p_mbox_slr must agree with `{}` P2P_MBOX slot tag",
+                platform.name,
+                device.key
+            );
+        }
     }
 }

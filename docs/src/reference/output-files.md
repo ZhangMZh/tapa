@@ -106,7 +106,6 @@ work.out/
 ├── floorplan.vbin             # implementation winner, SLASH backend
 ├── link/                      # with tapa link (inputs, hook, metrics)
 │   ├── link-metrics.json      # with a SLASH link
-│   ├── hbm-slices.tsv         # generated HBM slices, SLASH hardware links
 │   └── control-coverage.tsv   # high-fanout control requests, SLASH hardware links
 └── dse/                       # with --run-impl or --dse
 ```
@@ -123,8 +122,7 @@ work.out/
 | `floorplan-metrics.json` | Frequency and utilization information for the selected floorplan after `--run-impl` or `--dse`. |
 | `floorplan-timing.rpt` | Post-implementation timing report used to produce those metrics. |
 | `floorplan.xclbin` / `floorplan.vbin` | The winning implementation's bitstream from `--run-impl` or `--dse` (`.xclbin` from the Vitis backend, `.vbin` from SLASH). |
-| `link/link-metrics.json` | SLASH link record: `platform`, `shell_type`, `requested_mhz` vs `recorded_mhz`, kernel WNS and Fmax, `timing_closed`, and the fixed-shell domain's WNS. A `--sim` link records only platform identity and requested versus recorded MHz — simulation produces no routed timing report. |
-| `link/hbm-slices.tsv` | SLASH hardware link: full AXI register-slice configuration on each HBM interface selected by the connectivity map. |
+| `link/link-metrics.json` | SLASH link record: `platform`, `shell_type`, `requested_mhz` vs `recorded_mhz`, optional `boundary_clock_mhz`, kernel WNS and Fmax, `timing_closed`, and optional fixed-shell domain WNS. A `--sim` link records only platform identity and requested versus recorded MHz — simulation produces no routed timing report. |
 | `link/control-coverage.tsv` | SLASH hardware link: eligible high-fanout fabric controls requested for clock-region replication. |
 | `dse/candidates.json` | Implementation results and ranking diagnostics for every candidate of `--run-impl` or `--dse`; final full-link metrics are in `floorplan-metrics.json`. |
 
